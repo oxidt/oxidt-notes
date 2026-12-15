@@ -1,0 +1,34 @@
+[package]
+name = "oxidt-notes-demo"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "A small app on oxidt-notes: create databases, add properties and rows, filter and sort"
+
+# Its own workspace, so the demo's dependencies stay out of apps that depend on oxidt-notes.
+[workspace]
+
+[dependencies]
+oxidt-icons = { version = "0.1", features = ["topcoat"] }
+# `/mcp` beside the Topcoat pages: axum mounts both.
+axum = "0.8"
+jiff = "0.2"
+oxidt-genui = { git = "https://github.com/oxidt/genui", tag = "v0.6.1", features = ["topcoat"] }
+oxidt-markdown-editor = { git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-markdown-editor-v0.7.1", features = ["topcoat"] }
+oxidt-notes-core = { path = "../../crates/core", features = ["schemars"] }
+# Hands its theme path to build.rs as DEP_OXIDT_UI_THEME.
+oxidt-ui = { git = "https://github.com/oxidt/oxidt-ui", tag = "v0.3.1" }
+# Agent access: the MCP server at `/mcp` (streamable HTTP).
+rmcp = { version = "3.8.0", features = ["server", "transport-streamable-http-server", "macros"] }
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "json", "migrate", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+topcoat = { version = "=0.12.1", features = ["tailwind", "icon", "font-fontsource", "tower"] }
+url = "2"
+# The page's agent tools in the person's browser (WebMCP), through the `db_webmcp` component.
+webmcp-rs = { git = "https://github.com/hauju/webmcp-rs.git", tag = "v0.4.0", features = ["topcoat"] }
+
+[build-dependencies]
+topcoat = { version = "=0.12.1", default-features = false, features = ["tailwind"] }

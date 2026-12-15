@@ -1,0 +1,23 @@
+@import "tailwindcss" source(none);
+@import "./oxidt-ui.css";
+@source "./src";
+@source "./assets";
+@source "../../src/components";
+
+/* The save status cross-fades between its words. */
+.save-status {
+    transition: opacity 120ms ease;
+}
+.save-status:empty {
+    opacity: 0;
+}
+
+.page-body textarea::placeholder {
+    color: color-mix(in oklab, var(--color-base-content) 35%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .save-status {
+        transition: none;
+    }
+}

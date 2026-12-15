@@ -1,0 +1,23 @@
+[package]
+name = "oxidt-notes-gallery"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "A local page that renders oxidt-notes' components with sample data"
+
+# Its own workspace, so the gallery's dependencies stay out of apps that
+# depend on oxidt-notes.
+[workspace]
+
+[dependencies]
+oxidt-icons = { version = "0.1", features = ["topcoat"] }
+jiff = "0.2"
+oxidt-notes-core = { path = "../crates/core" }
+# Hands its theme path to build.rs as DEP_OXIDT_UI_THEME.
+oxidt-ui = { git = "https://github.com/oxidt/oxidt-ui", tag = "v0.3.1" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+topcoat = { version = "=0.12.1", features = ["tailwind", "icon"] }
+
+[build-dependencies]
+topcoat = { version = "=0.12.1", default-features = false, features = ["tailwind"] }

@@ -1,0 +1,26 @@
+[package]
+name = "oxidt-notes-core"
+version = "0.2.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = ["oxidt"]
+description = "Notion-like databases without storage or rendering: property types, cell values, views, filters, sorts and formulas"
+
+[features]
+# `schemars::JsonSchema` on the agent input types (`agent::PropertySpec`, `ViewEdit`, …), for
+# an MCP server that publishes their schemas.
+schemars = ["dep:schemars"]
+
+[dependencies]
+base64 = "0.22"
+schemars = { version = "1.2", optional = true }
+diffy = "0.5"
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
+serde = { version = "1", features = ["derive"] }
+# Cursor numbers must round-trip exactly or a row can repeat at a page boundary.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+url = "2"
+uuid = { version = "1", features = ["v7", "serde"] }

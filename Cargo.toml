@@ -1,0 +1,39 @@
+[package]
+name = "oxidt-notes"
+version = "0.2.0"
+edition.workspace = true
+rust-version = "1.99"
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Notion-like databases for Topcoat apps: a component registry on top of oxidt-notes-core"
+include = ["src/**/*", "registry.toml", "README.md", "LICENSE", "NOTICE"]
+
+# Declares this crate as a topcoat-ui component registry: `topcoat ui add
+# --registry oxidt-notes` reads `registry.toml` and the sources it names.
+[package.metadata.topcoat-ui]
+registry = "."
+
+[features]
+# Compiles the optional `db_webmcp` component (WebMCP tools for the page), which needs
+# webmcp-rs; the other components need nothing more.
+webmcp = ["dep:webmcp-rs"]
+
+[dependencies]
+webmcp-rs = { git = "https://github.com/hauju/webmcp-rs.git", tag = "v0.4.0", features = ["topcoat"], optional = true }
+
+[dev-dependencies]
+oxidt-icons = { version = "0.1", features = ["topcoat"] }
+oxidt-notes-core = { path = "crates/core" }
+serde_json = "1"
+topcoat = { version = "=0.12.1", features = ["icon"] }
+
+[workspace]
+members = ["crates/core"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/oxidt/oxidt-notes"

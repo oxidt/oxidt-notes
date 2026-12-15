@@ -1,0 +1,109 @@
+# The oxidt-notes component registry. `topcoat ui add <name> --registry
+# oxidt-notes` copies a component into the app. The components render types
+# from `oxidt-notes-core` with oxidt-ui's theme classes, so the app needs both
+# as dependencies. Components with icons also need oxidt-icons with its topcoat feature.
+
+version = 1
+
+# The words every component shows, through the app's translator. Identity as installed: edit
+# it once to call your own (see the README, "Translation"). `topcoat ui add` keeps an edited
+# copy; `--overwrite` replaces it.
+[components.notes_text]
+source = "src/components/notes_text.rs"
+
+[components.db_menu]
+source = "src/components/db_menu.rs"
+dependencies = ["notes_text"]
+
+[components.db_cell]
+source = "src/components/db_cell.rs"
+dependencies = ["notes_text"]
+
+[components.db_field]
+source = "src/components/db_field.rs"
+dependencies = ["notes_text"]
+
+[components.db_table]
+source = "src/components/db_table.rs"
+dependencies = ["db_cell", "notes_text"]
+
+# The property types a person can add, their names and their icons.
+[components.db_types]
+source = "src/components/db_types.rs"
+dependencies = ["notes_text"]
+
+[components.db_add_property]
+source = "src/components/db_add_property.rs"
+dependencies = ["db_menu", "db_types", "notes_text"]
+
+[components.db_grid]
+source = "src/components/db_grid.rs"
+dependencies = ["db_menu", "db_cell", "db_field", "db_types", "db_add_property", "db_toolbar", "db_property_edit", "notes_text"]
+
+# Edit a property after it was made: its name, its type's settings (number format and unit,
+# options, date format, formula, relation, rollup), a change of type and its deletion.
+[components.db_property_edit]
+source = "src/components/db_property_edit.rs"
+dependencies = ["db_cell", "db_types", "db_add_property", "notes_text"]
+
+# In-place editing for the database components: an inline script, rendered once per page.
+# Without it every form still posts; with it cells, menus and the property editor save in
+# place. The routes it expects are in the README ("The script and the routes").
+[components.db_script]
+source = "src/components/db_script.rs"
+
+[components.db_toolbar]
+source = "src/components/db_toolbar.rs"
+dependencies = ["db_menu", "db_types", "db_views", "db_property_edit", "notes_text"]
+
+[components.db_views]
+source = "src/components/db_views.rs"
+dependencies = ["db_menu", "db_properties", "db_property_edit", "notes_text"]
+
+[components.db_properties]
+source = "src/components/db_properties.rs"
+dependencies = ["db_menu", "db_types", "db_property_edit", "notes_text"]
+
+[components.db_board]
+source = "src/components/db_board.rs"
+dependencies = ["db_cell", "db_field", "notes_text"]
+
+[components.db_list]
+source = "src/components/db_list.rs"
+dependencies = ["db_cell", "notes_text"]
+
+[components.page_tree]
+source = "src/components/page_tree.rs"
+dependencies = ["notes_text"]
+
+[components.page_header]
+source = "src/components/page_header.rs"
+dependencies = ["notes_text"]
+
+# Version history of a page or row as a dialog: the versions, one shown read-only, and restore
+# behind a confirmation that says what it replaces. The app renders the version's text as the
+# child (its own editor, read-only).
+[components.version_history]
+source = "src/components/version_history.rs"
+dependencies = ["db_cell", "notes_text"]
+
+# The trash: batch roots with Restore, and "Delete forever" behind a confirmation.
+[components.trash_list]
+source = "src/components/trash_list.rs"
+dependencies = ["notes_text"]
+
+# A notice at the top of a screen, with Undo when the app offers one.
+[components.notice]
+source = "src/components/notice.rs"
+dependencies = ["notes_text"]
+
+# A row as a page: title, properties edited in place, "N more properties", the app's body as
+# the child, and a "…" menu with history and trash.
+[components.db_row]
+source = "src/components/db_row.rs"
+dependencies = ["db_cell", "db_field", "db_grid", "db_types", "notes_text"]
+
+# The page's agent tools for an agent in the person's browser (WebMCP), forwarded to one route
+# the app writes. Needs `webmcp-rs` (with its `topcoat` feature) in the app.
+[components.db_webmcp]
+source = "src/components/db_webmcp.rs"

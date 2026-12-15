@@ -1,0 +1,15 @@
+oxidt-notes
+
+crates/core is derived from Orbit (https://github.com/coollabsio/orbit),
+commit 6ee53420ce81a4c400e8a2f8ab7d4af8527f819a, licensed under the Apache
+License, Version 2.0. The source is apps/server/src/repositories/databases and
+packages/database/cases.
+
+The board, search and rollup test cases also use packages/database/cases
+from Orbit commit e925d12689b644bbf97af6342ad3815146b2a382. The board cases
+cover option columns. The rollup cases use overlapping calculate.json
+examples with their input values inlined and percentages expressed as ratios.
+
+Changes from Orbit: the SQL storage, access checks, audit records, billing
+limits and OpenAPI annotations are removed; ids are any UUID instead of UUIDv7
+only; rollups and formulas are computed from rows the caller passes in.
