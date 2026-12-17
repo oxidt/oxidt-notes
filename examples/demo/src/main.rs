@@ -19,21 +19,19 @@ use topcoat::{
     view::{Child, View, component, view},
 };
 
+use oxidt_notes_postgres::{actor, edits, links, store};
+
 use crate::components::notes_text::t;
 
 mod actions;
-mod actor;
 mod agent;
 mod body;
-mod edits;
 mod history;
 mod i18n;
-mod links;
 mod page_tools;
 mod pages;
 mod read;
 mod report;
-mod store;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -102,7 +100,10 @@ pub fn pool() -> &'static PgPool {
 async fn main() {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL is set (see .env.example)");
     let pool = PgPool::connect(&url).await.expect("Postgres is reachable");
-    sqlx::migrate!().run(&pool).await.expect("migrations apply");
+    oxidt_notes_postgres::MIGRATOR
+        .run(&pool)
+        .await
+        .expect("migrations apply");
     POOL.set(pool).expect("the pool is set once");
 
     let app = app(AssetBundle::load().unwrap());

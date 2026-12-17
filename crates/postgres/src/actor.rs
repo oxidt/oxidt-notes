@@ -1,4 +1,4 @@
-//! Who makes a write, for version history. The demo has no accounts: a person is "You", a
+//! Who makes a write, for version history. An app without accounts has one person, "You"; a
 //! tool call through `/mcp` is "Agent". A real app sets its signed-in user here instead.
 
 tokio::task_local! {
