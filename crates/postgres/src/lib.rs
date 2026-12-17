@@ -10,7 +10,9 @@
 //! same transaction, as the [`actor`] set around it.
 
 pub mod actor;
+pub mod changes;
 pub mod edits;
+pub mod keys;
 pub mod links;
 pub mod page_links;
 pub mod read;

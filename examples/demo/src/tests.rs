@@ -8,6 +8,11 @@ use oxidt_notes_core::{
 use serde_json::json;
 use sqlx::{PgPool, Row};
 
+use oxidt_notes_postgres::{
+    changes,
+    keys::{Created, Key},
+};
+
 use crate::links::{self, Outcome};
 use crate::{read, store, wiki};
 
@@ -1970,4 +1975,180 @@ async fn a_stale_or_impossible_move_writes_nothing(pool: PgPool) {
             .count(),
         1
     );
+}
+
+/// A create sent again with its key returns what the first one made.
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
+async fn a_create_sent_again_with_its_key_makes_nothing_new(pool: PgPool) {
+    let db = database(&pool, "Tasks").await;
+    let hours = property(&pool, db, "Hours", PropertyKind::Number(Default::default())).await;
+    let properties = store::properties(&pool, db).await.unwrap();
+    let add = async |hours_text: &str, request: &str| {
+        let fields = [
+            ("title".to_owned(), "Brief".to_owned()),
+            (format!("p_{}", hours.id), hours_text.to_owned()),
+        ];
+        let key = Some(Key {
+            key: "brief",
+            request,
+        });
+        links::create_row(&pool, db, &properties, &fields, &NumberStyle::ENGLISH, key)
+            .await
+            .unwrap()
+    };
+    // Refused: nothing is left behind, not even the key.
+    assert!(matches!(add("many", "a").await, Created::Refused(_)));
+    assert!(store::rows(&pool, db).await.unwrap().is_empty());
+    // Two at once, as a client does that gave up waiting for the first.
+    let both = tokio::join!(add("3", "a"), add("3", "a"));
+    let ids: Vec<Id> = [&both.0, &both.1]
+        .map(|made| match made {
+            Created::New(id) | Created::Before(id) => *id,
+            Created::Refused(why) => panic!("{why}"),
+        })
+        .to_vec();
+    assert_eq!(ids[0], ids[1]);
+    assert_ne!(both.0, both.1, "one made it, the other found it");
+    assert_eq!(store::rows(&pool, db).await.unwrap().len(), 1);
+    // The same key for something else is a mistake, not that row.
+    assert!(matches!(add("4", "b").await, Created::Refused(_)));
+    // Someone else's keys are their own.
+    let other = crate::actor::scope("Ben", add("3", "a")).await;
+    assert!(matches!(other, Created::New(_)));
+
+    let key = Some(Key {
+        key: "page",
+        request: "a",
+    });
+    let page = store::create_page_once(&pool, None, "Plan", "Text", key)
+        .await
+        .unwrap();
+    let Created::New(id) = page else {
+        panic!("{page:?}")
+    };
+    let again = store::create_page_once(&pool, None, "Plan", "Text", key)
+        .await
+        .unwrap();
+    assert_eq!(again, Created::Before(id));
+    assert_eq!(store::page(&pool, id).await.unwrap().unwrap().body, "Text");
+}
+
+/// The list of changes says what happened after a cursor and who did it.
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
+async fn changes_since_a_cursor_say_what_others_did(pool: PgPool) {
+    let seen = async |cursor: Option<i64>| {
+        let found = changes::since(&pool, cursor, 100).await.unwrap();
+        let lines: Vec<String> = found
+            .items
+            .iter()
+            .map(|c| format!("{} {} {} \"{}\"", c.actor, c.action, c.kind, c.title))
+            .collect();
+        (lines, found.cursor)
+    };
+    let db = crate::actor::scope("Ana", database(&pool, "Tasks")).await;
+    let (_, cursor) = seen(None).await;
+    assert_eq!(seen(Some(cursor)).await, (vec![], cursor));
+
+    // Saves while typing are one line; another writer's is their own.
+    let id = crate::actor::scope("Ana", row(&pool, db, "Brief")).await;
+    crate::actor::scope("Ben", store::set_row_title(&pool, db, id, "Brief 2", None))
+        .await
+        .unwrap();
+    crate::actor::scope("Ben", store::set_row_title(&pool, db, id, "Brief 3", None))
+        .await
+        .unwrap();
+    let (lines, cursor) = seen(Some(cursor)).await;
+    assert_eq!(
+        lines,
+        ["Ana created row \"Brief\"", "Ben changed row \"Brief 3\""]
+    );
+
+    crate::actor::scope("Ana", store::trash(&pool, id))
+        .await
+        .unwrap();
+    store::restore_trash(&pool, id).await.unwrap();
+    let (lines, cursor) = seen(Some(cursor)).await;
+    assert_eq!(
+        lines,
+        [
+            "Ana trashed row \"Brief 3\"",
+            "You restored row \"Brief 3\""
+        ]
+    );
+
+    // Deleted for good: no line keeps a title, and its rows are not listed one by one.
+    store::trash(&pool, db).await.unwrap();
+    store::purge_trash(&pool, db).await.unwrap();
+    let (lines, _) = seen(Some(cursor)).await;
+    assert_eq!(lines, ["You deleted database \"\""]);
+    let (lines, _) = seen(Some(0)).await;
+    assert_eq!(lines, ["You deleted database \"\""]);
+}
+
+/// Changes come in the order they were committed, so a reader with a cursor misses none
+/// while others write.
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
+async fn a_reader_misses_no_change_while_others_write(pool: PgPool) {
+    let db = database(&pool, "Tasks").await;
+    let start = changes::since(&pool, None, 1).await.unwrap().cursor;
+    let write = async || {
+        for _ in 0..60 {
+            store::add_row(&pool, db, "Row").await.unwrap();
+        }
+    };
+    let writers = async { tokio::join!(write(), write(), write(), write()) };
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor = start;
+    let mut read = async || {
+        let found = changes::since(&pool, Some(cursor), 7).await.unwrap();
+        cursor = found.cursor;
+        seen.extend(found.items.iter().map(|c| c.node));
+        found.more
+    };
+    tokio::pin!(writers);
+    loop {
+        tokio::select! {
+            _ = &mut writers => break,
+            _ = read() => {}
+        }
+    }
+    while read().await {}
+    assert_eq!(seen.len(), 240);
+}
+
+/// Two spaces in one database see nothing of each other, nor of the app's tables.
+#[sqlx::test(migrations = false)]
+async fn a_space_is_its_own(pool: PgPool) {
+    sqlx::query("CREATE TABLE pages (mine text)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let name: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+    url.set_path(&name);
+    let a = oxidt_notes_postgres::open(url.as_str(), "notes_a", 2)
+        .await
+        .unwrap();
+    let b = oxidt_notes_postgres::open(url.as_str(), "notes_b", 2)
+        .await
+        .unwrap();
+    let page = store::create_page(&a, None).await.unwrap();
+    assert!(store::page(&a, page).await.unwrap().is_some());
+    assert!(store::page(&b, page).await.unwrap().is_none());
+    assert_eq!(changes::since(&b, None, 10).await.unwrap().items, []);
+    // Opened again: the same space, up to date already.
+    let again = oxidt_notes_postgres::open(url.as_str(), "notes_a", 1)
+        .await
+        .unwrap();
+    assert!(store::page(&again, page).await.unwrap().is_some());
+    for bad in ["", "Notes", "1a", "a b", "a;drop"] {
+        assert!(
+            oxidt_notes_postgres::open(url.as_str(), bad, 1)
+                .await
+                .is_err()
+        );
+    }
 }
