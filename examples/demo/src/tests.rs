@@ -1848,3 +1848,126 @@ async fn a_column_width_is_stored_for_one_column_of_one_view(pool: PgPool) {
     let stored = store::views(&pool, db).await.unwrap().remove(0);
     assert_eq!(stored.config.columns.len(), 3);
 }
+
+/// A read pairs a row's values with its revision: values older than the revision would let
+/// the reader overwrite a change it never saw.
+#[sqlx::test]
+async fn a_read_never_pairs_old_values_with_a_newer_revision(pool: PgPool) {
+    let db = database(&pool, "Tasks").await;
+    let hours = property(&pool, db, "Hours", PropertyKind::Number(Default::default())).await;
+    let id = store::add_row(&pool, db, "Brief").await.unwrap();
+    // The n-th write stores n at revision n.
+    let writer = async {
+        for n in 1..=400 {
+            store::set_value(&pool, db, id, hours.id, Some(&json!(n)), None)
+                .await
+                .unwrap();
+        }
+    };
+    let reader = async {
+        loop {
+            for rows in [
+                store::rows(&pool, db).await.unwrap(),
+                store::rows_by_ids(&pool, db, &[id]).await.unwrap(),
+            ] {
+                let value = rows[0]
+                    .values
+                    .get(&hours.id.to_string())
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                assert!(
+                    rows[0].version <= value,
+                    "revision {} with the value of revision {value}",
+                    rows[0].version
+                );
+            }
+        }
+    };
+    tokio::select! { () = writer => {}, () = reader => {} }
+}
+
+/// A version holds what its own actor wrote, also when the next write waits right behind it
+/// (one connection, so the second write takes it as soon as the first lets go).
+#[sqlx::test]
+async fn a_version_is_credited_to_who_wrote_it(pool: PgPool) {
+    let page = store::create_page(&pool, None).await.unwrap();
+    let db = database(&pool, "Tasks").await;
+    let row = store::add_row(&pool, db, "Brief").await.unwrap();
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let write = async |who: &'static str, at: i64| {
+        crate::actor::scope(who, async {
+            store::update_page(&one, page, at, None, Some(who), None)
+                .await
+                .unwrap()
+        })
+        .await
+    };
+    let written = tokio::join!(write("Ada", 0), write("Bob", 1));
+    assert_eq!(written, (store::Written::Saved, store::Written::Saved));
+    let write = async |who: &'static str, at: i64| {
+        crate::actor::scope(who, async {
+            store::update_row_text(&one, row, at, None, Some(who))
+                .await
+                .unwrap()
+        })
+        .await
+    };
+    let written = tokio::join!(write("Ada", 0), write("Bob", 1));
+    assert_eq!(written, (store::Written::Saved, store::Written::Saved));
+    for node in [page, row] {
+        let versions = store::versions(&pool, node).await.unwrap();
+        assert_eq!(versions.len(), 2);
+        for meta in versions {
+            let version = store::version(&pool, node, meta.id).await.unwrap().unwrap();
+            assert_eq!(version.body, version.meta.actor);
+        }
+    }
+}
+
+/// A move names the revision it was decided at, and goes with the rest of the write or not
+/// at all.
+#[sqlx::test]
+async fn a_stale_or_impossible_move_writes_nothing(pool: PgPool) {
+    let home = store::create_page(&pool, None).await.unwrap();
+    let page = store::create_page(&pool, None).await.unwrap();
+    let db = database(&pool, "Tasks").await;
+    let at = store::database(&pool, db).await.unwrap().unwrap().revision;
+    let moved = store::update_database(&pool, db, at - 1, None, Some(Some(home))).await;
+    assert_eq!(moved.unwrap(), store::Written::Stale);
+    let moved = store::update_page(&pool, page, 7, None, None, Some(Some(home))).await;
+    assert_eq!(moved.unwrap(), store::Written::Stale);
+    // Into itself: the new title is not written either.
+    let moved = store::update_page(&pool, page, 0, Some("New"), None, Some(Some(page))).await;
+    assert!(matches!(moved.unwrap(), store::Written::Refused(_)));
+    let now = store::page(&pool, page).await.unwrap().unwrap();
+    assert_eq!(
+        (now.title.as_str(), now.parent, now.revision),
+        ("", None, 0)
+    );
+
+    let moved = store::update_database(&pool, db, at, Some("Work"), Some(Some(home))).await;
+    assert_eq!(moved.unwrap(), store::Written::Saved);
+    let now = store::database(&pool, db).await.unwrap().unwrap();
+    assert_eq!(
+        (now.name.as_str(), now.parent, now.revision),
+        ("Work", Some(home), at + 1)
+    );
+
+    // Two moves that are fine alone and a circle together: one of them goes.
+    let both = tokio::join!(
+        store::update_page(&pool, page, 0, None, None, Some(Some(home))),
+        store::update_page(&pool, home, 0, None, None, Some(Some(page))),
+    );
+    let saved = [both.0.unwrap(), both.1.unwrap()];
+    assert_eq!(
+        saved
+            .iter()
+            .filter(|w| **w == store::Written::Saved)
+            .count(),
+        1
+    );
+}

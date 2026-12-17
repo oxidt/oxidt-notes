@@ -7,7 +7,7 @@ use oxidt_notes_core::{
     DatabaseRow, DatabaseView, Id, Property, PropertyKind, RelationConfig, RelationLimit,
     TimestampMillis, UnreadableProperty, ViewColumn, ViewConfig, ViewType,
     history::{KEPT_VERSIONS, RowSnapshot, VersionKind, folds, restore_plan, snapshot_of},
-    tree::{Node, NodeKind},
+    tree::{Node, NodeKind, check_move},
     value_tag,
 };
 use serde_json::Value;
@@ -41,8 +41,21 @@ pub fn now() -> i64 {
     TimestampMillis::now().as_millis()
 }
 
+/// Begins a write. One runs at a time, so what it read first (the tree, a revision, a limit)
+/// still holds when it commits, and its history is its own. Nothing is kept until the caller
+/// commits. Inside it, read through the transaction, never the pool.
+pub async fn write(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('oxidt-notes:' || current_schema(), 0))",
+    )
+    .execute(&mut *tx)
+    .await?;
+    Ok(tx)
+}
+
 /// Every page and database, oldest first: the order the sidebar shows them in.
-pub async fn tree(pool: &PgPool) -> Result<Vec<Node>> {
+pub async fn tree<'c>(db: impl sqlx::PgExecutor<'c>) -> Result<Vec<Node>> {
     let rows = sqlx::query(
         "SELECT id, parent_id, title, icon, false AS is_database, created_at FROM pages \
          WHERE deleted_at IS NULL \
@@ -51,7 +64,7 @@ pub async fn tree(pool: &PgPool) -> Result<Vec<Node>> {
          WHERE deleted_at IS NULL \
          ORDER BY created_at, id",
     )
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     Ok(rows
         .iter()
@@ -87,7 +100,7 @@ pub async fn database(pool: &PgPool, id: Id) -> Result<Option<Database>> {
 /// A new database under `parent`, with its title property and a table view.
 pub async fn create_database(pool: &PgPool, name: &str, parent: Option<Id>) -> Result<Id> {
     let (id, title) = (Id::now_v7(), Id::now_v7());
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     sqlx::query("INSERT INTO databases (id, parent_id, name, created_at) VALUES ($1, $2, $3, $4)")
         .bind(id)
         .bind(parent)
@@ -115,20 +128,42 @@ pub async fn create_database(pool: &PgPool, name: &str, parent: Option<Id>) -> R
     Ok(id)
 }
 
-/// Renames a database while it is still at `expected`.
-pub async fn update_database(pool: &PgPool, id: Id, expected: i64, name: &str) -> Result<Written> {
+/// Renames a database and moves it under another page (each `None` keeps it; the name is
+/// already checked), both or neither, while it is still at `expected`.
+pub async fn update_database(
+    pool: &PgPool,
+    id: Id,
+    expected: i64,
+    name: Option<&str>,
+    parent: Option<Option<Id>>,
+) -> Result<Written> {
+    let mut tx = write(pool).await?;
+    if let Some(parent) = parent
+        && let Err(error) = check_move(&tree(&mut *tx).await?, id, parent)
+    {
+        return Ok(Written::Refused(error.to_string()));
+    }
     let updated = sqlx::query(
-        "UPDATE databases SET name = $3, revision = revision + 1 WHERE id = $1 AND revision = $2",
+        "UPDATE databases SET name = COALESCE($3, name), \
+         parent_id = CASE WHEN $4 THEN $5 ELSE parent_id END, revision = revision + 1 \
+         WHERE id = $1 AND revision = $2 AND deleted_at IS NULL",
     )
     .bind(id)
     .bind(expected)
     .bind(name)
-    .execute(pool)
+    .bind(parent.is_some())
+    .bind(parent.flatten())
+    .execute(&mut *tx)
     .await?;
     if updated.rows_affected() > 0 {
+        tx.commit().await?;
         return Ok(Written::Saved);
     }
-    Ok(if database(pool, id).await?.is_some() {
+    let exists = sqlx::query("SELECT 1 FROM databases WHERE id = $1 AND deleted_at IS NULL")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    Ok(if exists.is_some() {
         Written::Stale
     } else {
         Written::Missing
@@ -136,20 +171,24 @@ pub async fn update_database(pool: &PgPool, id: Id, expected: i64, name: &str) -
 }
 
 pub async fn rename_database(pool: &PgPool, id: Id, name: &str) -> Result<()> {
+    let mut tx = write(pool).await?;
     sqlx::query("UPDATE databases SET name = $2, revision = revision + 1 WHERE id = $1")
         .bind(id)
         .bind(name)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
 pub async fn set_database_icon(pool: &PgPool, id: Id, icon: Option<&str>) -> Result<()> {
+    let mut tx = write(pool).await?;
     sqlx::query("UPDATE databases SET icon = $2, revision = revision + 1 WHERE id = $1")
         .bind(id)
         .bind(icon)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -205,6 +244,7 @@ pub async fn add_view(
     view_type: ViewType,
     config: &ViewConfig,
 ) -> Result<Id> {
+    let mut tx = write(pool).await?;
     let id = Id::now_v7();
     sqlx::query(
         "INSERT INTO views (id, database_id, name, type, config, position) \
@@ -216,13 +256,21 @@ pub async fn add_view(
     .bind(name)
     .bind(view_type.as_str())
     .bind(serde_json::to_value(config).unwrap_or_default())
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(id)
 }
 
-pub async fn save_view<'c>(
-    db: impl sqlx::PgExecutor<'c>,
+pub async fn save_view(pool: &PgPool, database_id: Id, id: Id, config: &ViewConfig) -> Result<()> {
+    let mut tx = write(pool).await?;
+    save_view_in(&mut tx, database_id, id, config).await?;
+    tx.commit().await
+}
+
+/// [`save_view`] inside `tx`, which the caller commits.
+pub async fn save_view_in(
+    tx: &mut sqlx::PgConnection,
     database_id: Id,
     id: Id,
     config: &ViewConfig,
@@ -231,7 +279,7 @@ pub async fn save_view<'c>(
         .bind(database_id)
         .bind(id)
         .bind(serde_json::to_value(config).unwrap_or_default())
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
     Ok(())
 }
@@ -247,7 +295,7 @@ pub async fn set_column_width(
     property: Id,
     width: u64,
 ) -> Result<bool> {
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     let Some(row) = sqlx::query(
         "SELECT name, type, config, position FROM views \
          WHERE id = $2 AND database_id = $1 FOR UPDATE",
@@ -279,31 +327,35 @@ pub async fn set_column_width(
     for column in columns.iter_mut().filter(|c| c.property_id == property) {
         column.width = ViewColumn::new(property, false, Some(width), false).width;
     }
-    save_view(&mut *tx, database_id, id, &view.config).await?;
+    save_view_in(&mut tx, database_id, id, &view.config).await?;
     tx.commit().await?;
     Ok(true)
 }
 
 pub async fn rename_view(pool: &PgPool, database_id: Id, id: Id, name: &str) -> Result<()> {
+    let mut tx = write(pool).await?;
     sqlx::query("UPDATE views SET name = $3 WHERE id = $2 AND database_id = $1")
         .bind(database_id)
         .bind(id)
         .bind(name)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
 /// Deletes a view unless it is the database's last; whether it went.
 pub async fn delete_view(pool: &PgPool, database_id: Id, id: Id) -> Result<bool> {
+    let mut tx = write(pool).await?;
     let deleted = sqlx::query(
         "DELETE FROM views WHERE id = $2 AND database_id = $1 \
          AND (SELECT count(*) FROM views WHERE database_id = $1) > 1",
     )
     .bind(database_id)
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(deleted.rows_affected() > 0)
 }
 
@@ -358,6 +410,7 @@ pub async fn add_property(
     name: &str,
     kind: &PropertyKind,
 ) -> Result<Id> {
+    let mut tx = write(pool).await?;
     let id = Id::now_v7();
     sqlx::query(
         "INSERT INTO properties (id, database_id, name, type, config, position) \
@@ -369,17 +422,24 @@ pub async fn add_property(
     .bind(name)
     .bind(kind.property_type().as_str())
     .bind(kind.config_json())
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(id)
 }
 
 /// Replaces a property's config (its type stays).
 pub async fn set_kind(pool: &PgPool, id: Id, kind: &PropertyKind) -> Result<()> {
+    let mut tx = write(pool).await?;
+    set_kind_in(&mut tx, id, kind).await?;
+    tx.commit().await
+}
+
+async fn set_kind_in(tx: &mut sqlx::PgConnection, id: Id, kind: &PropertyKind) -> Result<()> {
     sqlx::query("UPDATE properties SET config = $2 WHERE id = $1")
         .bind(id)
         .bind(kind.config_json())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     Ok(())
 }
@@ -390,8 +450,8 @@ pub async fn all_properties(pool: &PgPool) -> Result<HashMap<Id, Vec<Property>>>
 }
 
 /// Every database's readable properties, trashed databases included when `with_trashed`.
-async fn properties_by_database(
-    pool: &PgPool,
+async fn properties_by_database<'c>(
+    db: impl sqlx::PgExecutor<'c>,
     with_trashed: bool,
 ) -> Result<HashMap<Id, Vec<Property>>> {
     let rows = sqlx::query(
@@ -400,7 +460,7 @@ async fn properties_by_database(
          ORDER BY database_id, position, id",
     )
     .bind(with_trashed)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     let mut all: HashMap<Id, Vec<Property>> = HashMap::new();
     // An unreadable property is left out, as if deleted.
@@ -540,7 +600,7 @@ pub async fn set_links(
     property: Id,
     related: &[Id],
 ) -> Result<bool> {
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     let written = set_links_in(&mut tx, database, row, property, related).await?;
     if written {
         tx.commit().await?;
@@ -665,7 +725,7 @@ pub async fn set_links_in(
 /// the other as a one-way relation with the pair's links, which move to it, turned round,
 /// when the primary goes.
 pub async fn delete_property(pool: &PgPool, database: Id, property: Id) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     // A relation whose settings cannot be read goes without its pair's update.
     let relation = match relation_in(&mut tx, database, property).await {
         Err(sqlx::Error::Decode(_)) => None,
@@ -703,12 +763,14 @@ pub async fn delete_property(pool: &PgPool, database: Id, property: Id) -> Resul
 }
 
 pub async fn rename_property(pool: &PgPool, database_id: Id, id: Id, name: &str) -> Result<()> {
+    let mut tx = write(pool).await?;
     sqlx::query("UPDATE properties SET name = $3 WHERE id = $2 AND database_id = $1")
         .bind(database_id)
         .bind(id)
         .bind(name)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -749,6 +811,17 @@ pub async fn rows_by_ids(pool: &PgPool, database_id: Id, ids: &[Id]) -> Result<V
     if ids.is_empty() {
         return Ok(Vec::new());
     }
+    // The revisions first: with a value newer than its revision a write is refused as
+    // stale; the other way round it would overwrite a change nobody showed.
+    let rows = sqlx::query(
+        "SELECT id, title, position, created_at, updated_at, revision, \
+         body <> '' AS has_content FROM active_rows WHERE database_id = $1 AND id = ANY($2) \
+         ORDER BY position, id",
+    )
+    .bind(database_id)
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
     let mut values: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
     for row in sqlx::query(
         "SELECT v.row_id, v.property_id, v.value FROM row_values v \
@@ -764,15 +837,6 @@ pub async fn rows_by_ids(pool: &PgPool, database_id: Id, ids: &[Id]) -> Result<V
             row.get("value"),
         );
     }
-    let rows = sqlx::query(
-        "SELECT id, title, position, created_at, updated_at, revision, \
-         body <> '' AS has_content FROM active_rows WHERE database_id = $1 AND id = ANY($2) \
-         ORDER BY position, id",
-    )
-    .bind(database_id)
-    .bind(ids)
-    .fetch_all(pool)
-    .await?;
     Ok(rows
         .iter()
         .map(|row| stored_row(row, &mut values))
@@ -805,6 +869,16 @@ fn stored_row(
 }
 
 pub async fn rows(pool: &PgPool, database_id: Id) -> Result<Vec<DatabaseRow>> {
+    // The revisions first: with a value newer than its revision a write is refused as
+    // stale; the other way round it would overwrite a change nobody showed.
+    let rows = sqlx::query(
+        "SELECT id, title, position, created_at, updated_at, revision, \
+         body <> '' AS has_content FROM active_rows WHERE database_id = $1 \
+         ORDER BY position, id",
+    )
+    .bind(database_id)
+    .fetch_all(pool)
+    .await?;
     let mut values: BTreeMap<Id, BTreeMap<String, Value>> = BTreeMap::new();
     for row in sqlx::query(
         "SELECT v.row_id, v.property_id, v.value FROM row_values v \
@@ -819,14 +893,6 @@ pub async fn rows(pool: &PgPool, database_id: Id) -> Result<Vec<DatabaseRow>> {
             row.get("value"),
         );
     }
-    let rows = sqlx::query(
-        "SELECT id, title, position, created_at, updated_at, revision, \
-         body <> '' AS has_content FROM active_rows WHERE database_id = $1 \
-         ORDER BY position, id",
-    )
-    .bind(database_id)
-    .fetch_all(pool)
-    .await?;
     Ok(rows
         .iter()
         .map(|row| stored_row(row, &mut values))
@@ -835,6 +901,7 @@ pub async fn rows(pool: &PgPool, database_id: Id) -> Result<Vec<DatabaseRow>> {
 
 /// Adds a row after the others.
 pub async fn add_row(pool: &PgPool, database_id: Id, title: &str) -> Result<Id> {
+    let mut tx = write(pool).await?;
     let id = Id::now_v7();
     sqlx::query(
         "INSERT INTO rows (id, database_id, title, position, created_at, updated_at) \
@@ -845,8 +912,9 @@ pub async fn add_row(pool: &PgPool, database_id: Id, title: &str) -> Result<Id> 
     .bind(database_id)
     .bind(title)
     .bind(now())
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(id)
 }
 
@@ -858,6 +926,8 @@ pub enum Written {
     Stale,
     /// Not there (or not in the database named).
     Missing,
+    /// It cannot go under the page named, and why; nothing was written.
+    Refused(String),
 }
 
 /// Saves a row's title and field values inside `tx`, which the caller commits. With
@@ -1014,7 +1084,7 @@ pub async fn set_value(
     value: Option<&Value>,
     base: Option<&str>,
 ) -> Result<CellWrite> {
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     let current = lock_cell(&mut tx, database_id, id, Some(property_id), "title").await?;
     if let Err(answer) = check_base(current, base, &value_tag(value)) {
         return Ok(answer);
@@ -1062,7 +1132,7 @@ async fn set_row_text(
     base: Option<&str>,
     base_text: Option<&str>,
 ) -> Result<CellWrite> {
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     let current = lock_cell(&mut tx, database_id, id, None, text).await?;
     let new = value_tag(Some(&Value::String(value.to_owned())));
     let mut merged = None;
@@ -1182,31 +1252,29 @@ pub async fn update_row_text(
     title: Option<&str>,
     body: Option<&str>,
 ) -> Result<Written> {
-    let updated: Option<i64> = sqlx::query_scalar(
+    let mut tx = write(pool).await?;
+    let database: Option<Id> = sqlx::query_scalar(
         "UPDATE rows SET title = COALESCE($3, title), body = COALESCE($4, body), \
          updated_at = $5, revision = revision + 1 WHERE id = $1 AND revision = $2 \
-         AND id IN (SELECT id FROM active_rows) RETURNING revision",
+         AND id IN (SELECT id FROM active_rows) RETURNING database_id",
     )
     .bind(id)
     .bind(expected)
     .bind(title)
     .bind(body)
     .bind(now())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
-    if updated.is_some() {
-        if let Some(row) = row_text(pool, id).await? {
-            record_row(
-                &mut *pool.acquire().await?,
-                row.database,
-                id,
-                VersionKind::Edit,
-            )
-            .await?;
-        }
+    if let Some(database) = database {
+        record_row(&mut tx, database, id, VersionKind::Edit).await?;
+        tx.commit().await?;
         return Ok(Written::Saved);
     }
-    Ok(if row_text(pool, id).await?.is_some() {
+    let exists = sqlx::query("SELECT 1 FROM active_rows WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    Ok(if exists.is_some() {
         Written::Stale
     } else {
         Written::Missing
@@ -1228,11 +1296,13 @@ pub async fn row_link_count(pool: &PgPool, row: Id) -> Result<i64> {
 
 /// Deletes a row for good, without the trash: only for undoing a row just made.
 pub async fn delete_row(pool: &PgPool, database_id: Id, id: Id) -> Result<bool> {
+    let mut tx = write(pool).await?;
     let deleted = sqlx::query("DELETE FROM rows WHERE id = $2 AND database_id = $1")
         .bind(database_id)
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(deleted.rows_affected() > 0)
 }
 
@@ -1254,13 +1324,15 @@ pub async fn page(pool: &PgPool, id: Id) -> Result<Option<Page>> {
 
 /// A new, empty page under `parent`.
 pub async fn create_page(pool: &PgPool, parent: Option<Id>) -> Result<Id> {
+    let mut tx = write(pool).await?;
     let id = Id::now_v7();
     sqlx::query("INSERT INTO pages (id, parent_id, title, created_at) VALUES ($1, $2, '', $3)")
         .bind(id)
         .bind(parent)
         .bind(now())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(id)
 }
 
@@ -1274,7 +1346,7 @@ async fn set_page_text(
     base: Option<&str>,
     base_text: Option<&str>,
 ) -> Result<CellWrite> {
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     let current: Option<String> = sqlx::query_scalar(&format!(
         "SELECT {text} FROM pages WHERE id = $1 AND deleted_at IS NULL FOR UPDATE"
     ))
@@ -1359,61 +1431,84 @@ pub async fn set_page_body(
 }
 
 pub async fn set_page_icon(pool: &PgPool, id: Id, icon: Option<&str>) -> Result<()> {
+    let mut tx = write(pool).await?;
     sqlx::query("UPDATE pages SET icon = $2, revision = revision + 1 WHERE id = $1")
         .bind(id)
         .bind(icon)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
 pub async fn move_page(pool: &PgPool, id: Id, parent: Option<Id>) -> Result<()> {
+    let mut tx = write(pool).await?;
+    // Checked by the caller for its message; a place that went meanwhile moves nothing.
+    if check_move(&tree(&mut *tx).await?, id, parent).is_err() {
+        return Ok(());
+    }
     sqlx::query("UPDATE pages SET parent_id = $2, revision = revision + 1 WHERE id = $1")
         .bind(id)
         .bind(parent)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await
 }
 
 pub async fn move_database(pool: &PgPool, id: Id, parent: Option<Id>) -> Result<()> {
+    let mut tx = write(pool).await?;
+    // Checked by the caller for its message; a place that went meanwhile moves nothing.
+    if check_move(&tree(&mut *tx).await?, id, parent).is_err() {
+        return Ok(());
+    }
     sqlx::query("UPDATE databases SET parent_id = $2, revision = revision + 1 WHERE id = $1")
         .bind(id)
         .bind(parent)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await
 }
 
-/// Sets a page's title and body (each `None` keeps it, both already checked by `tree`) while
-/// it is still at `expected`.
+/// Sets a page's title and body and moves it under another page (each `None` keeps it, the
+/// texts already checked by `tree`), all or nothing, while it is still at `expected`.
 pub async fn update_page(
     pool: &PgPool,
     id: Id,
     expected: i64,
     title: Option<&str>,
     body: Option<&str>,
+    parent: Option<Option<Id>>,
 ) -> Result<Written> {
-    let updated: Option<i64> = sqlx::query_scalar(
+    let mut tx = write(pool).await?;
+    if let Some(parent) = parent
+        && let Err(error) = check_move(&tree(&mut *tx).await?, id, parent)
+    {
+        return Ok(Written::Refused(error.to_string()));
+    }
+    let updated = sqlx::query(
         "UPDATE pages SET title = COALESCE($3, title), body = COALESCE($4, body), \
-         revision = revision + 1 WHERE id = $1 AND revision = $2 AND deleted_at IS NULL \
-         RETURNING revision",
+         parent_id = CASE WHEN $5 THEN $6 ELSE parent_id END, revision = revision + 1 \
+         WHERE id = $1 AND revision = $2 AND deleted_at IS NULL",
     )
     .bind(id)
     .bind(expected)
     .bind(title)
     .bind(body)
-    .fetch_optional(pool)
+    .bind(parent.is_some())
+    .bind(parent.flatten())
+    .execute(&mut *tx)
     .await?;
-    if updated.is_some() {
-        record_page(&mut *pool.acquire().await?, id, VersionKind::Edit).await?;
+    if updated.rows_affected() > 0 {
+        if title.is_some() || body.is_some() {
+            record_page(&mut tx, id, VersionKind::Edit).await?;
+        }
+        tx.commit().await?;
         return Ok(Written::Saved);
     }
-    let exists: Option<i64> =
-        sqlx::query_scalar("SELECT revision FROM pages WHERE id = $1 AND deleted_at IS NULL")
-            .bind(id)
-            .fetch_optional(pool)
-            .await?;
+    let exists = sqlx::query("SELECT 1 FROM pages WHERE id = $1 AND deleted_at IS NULL")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
     Ok(if exists.is_some() {
         Written::Stale
     } else {
@@ -1648,7 +1743,7 @@ pub async fn restore_page(pool: &PgPool, page: Id, version: Id) -> Result<bool> 
     let Some(old) = self::version(pool, page, version).await? else {
         return Ok(false);
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     let updated = sqlx::query(
         "UPDATE pages SET title = $2, body = $3, revision = revision + 1 \
          WHERE id = $1 AND deleted_at IS NULL",
@@ -1687,7 +1782,7 @@ pub async fn restore_row(
         return Ok(None);
     };
     let snapshot = old.snapshot.unwrap_or_default();
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     let properties = properties(&mut *tx, database).await?;
     let plan = restore_plan(&properties, &snapshot);
     let updated = sqlx::query(
@@ -1774,6 +1869,7 @@ pub enum Restored {
 
 /// Moves a row of `database_id` to the trash; `false` when it is not there or already trashed.
 pub async fn trash_row(pool: &PgPool, database_id: Id, id: Id) -> Result<bool> {
+    let mut tx = write(pool).await?;
     let trashed = sqlx::query(
         "UPDATE rows SET deleted_at = $3, trash_root_id = id WHERE id = $2 AND database_id = $1 \
          AND id IN (SELECT id FROM active_rows)",
@@ -1781,8 +1877,9 @@ pub async fn trash_row(pool: &PgPool, database_id: Id, id: Id) -> Result<bool> {
     .bind(database_id)
     .bind(id)
     .bind(now())
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(trashed.rows_affected() > 0)
 }
 
@@ -1798,8 +1895,8 @@ pub async fn trash(pool: &PgPool, id: Id) -> Result<bool> {
     if let Some(database) = database {
         return trash_row(pool, database, id).await;
     }
-    let mut tx = pool.begin().await?;
-    let nodes = tree(pool).await?;
+    let mut tx = write(pool).await?;
+    let nodes = tree(&mut *tx).await?;
     if !nodes.iter().any(|node| node.id == id) {
         return Ok(false);
     }
@@ -1862,7 +1959,7 @@ pub async fn trash_list(pool: &PgPool) -> Result<Vec<TrashEntry>> {
 /// root whose parent page is gone or itself trashed comes back at the top level; a row whose
 /// database is trashed waits for it.
 pub async fn restore_trash(pool: &PgPool, id: Id) -> Result<Restored> {
-    let mut tx = pool.begin().await?;
+    let mut tx = write(pool).await?;
     if let Some(row) = sqlx::query(
         "SELECT r.database_id, d.deleted_at IS NOT NULL AS database_trashed FROM rows r \
          JOIN databases d ON d.id = r.database_id \
@@ -1933,33 +2030,35 @@ pub async fn restore_trash(pool: &PgPool, id: Id) -> Result<Restored> {
 /// things that sat under it keep their own batch, at the top level. `false` when it is not a
 /// batch in the trash.
 pub async fn purge_trash(pool: &PgPool, id: Id) -> Result<bool> {
+    let mut tx = write(pool).await?;
     // A row.
     let row: Option<Id> = sqlx::query_scalar(
         "SELECT database_id FROM rows WHERE id = $1 AND trash_root_id = $1 AND deleted_at IS NOT NULL",
     )
     .bind(id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     if let Some(database) = row {
         sqlx::query("DELETE FROM versions WHERE node_id = $1")
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM rows WHERE id = $1 AND database_id = $2")
             .bind(id)
             .bind(database)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         return Ok(true);
     }
     let pages: Vec<Id> = sqlx::query_scalar("SELECT id FROM pages WHERE trash_root_id = $1")
         .bind(id)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?;
     let databases: Vec<Id> =
         sqlx::query_scalar("SELECT id FROM databases WHERE trash_root_id = $1")
             .bind(id)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await?;
     if !pages.contains(&id) && !databases.contains(&id) {
         return Ok(false);
@@ -1972,12 +2071,12 @@ pub async fn purge_trash(pool: &PgPool, id: Id) -> Result<bool> {
         ))
         .bind(&pages)
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     }
     // Relations elsewhere that pair with a purged database's become one-way; their links to
     // its rows go with the rows.
-    let all = properties_by_database(pool, true).await?;
+    let all = properties_by_database(&mut *tx, true).await?;
     let gone: Vec<Id> = databases
         .iter()
         .flat_map(|db| all.get(db).into_iter().flatten().map(|p| p.id))
@@ -1992,7 +2091,12 @@ pub async fn purge_trash(pool: &PgPool, id: Id) -> Result<bool> {
                     .synced_property_id
                     .is_some_and(|id| gone.contains(&id))
             {
-                set_kind(pool, property.id, &PropertyKind::Relation(config.one_way())).await?;
+                set_kind_in(
+                    &mut tx,
+                    property.id,
+                    &PropertyKind::Relation(config.one_way()),
+                )
+                .await?;
             }
         }
     }
@@ -2002,15 +2106,16 @@ pub async fn purge_trash(pool: &PgPool, id: Id) -> Result<bool> {
     )
     .bind(&pages)
     .bind(&databases)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM databases WHERE id = ANY($1)")
         .bind(&databases)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM pages WHERE id = ANY($1)")
         .bind(&pages)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(true)
 }

@@ -110,11 +110,12 @@ pub async fn save_row_form(
         Ok(form) => form,
         Err(message) => return Ok(Outcome::Refused(message)),
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = store::write(pool).await?;
     match store::save_row_in(&mut tx, database, row, &form.title, &form.values, expected).await? {
         store::Written::Saved => {}
         store::Written::Stale => return Ok(Outcome::Stale),
         store::Written::Missing => return Ok(Outcome::NotFound),
+        store::Written::Refused(why) => return Ok(Outcome::Refused(why)),
     }
     let outcome = save_row(&mut tx, database, row, properties, &form.relations).await?;
     if outcome == Outcome::Saved {

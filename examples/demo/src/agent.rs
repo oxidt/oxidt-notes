@@ -626,7 +626,7 @@ async fn write_page(input: WritePageInput) -> Done {
         tree::check_parent(&nodes, parent).map_err(|error| error.to_string())?;
         let id = store::create_page(pool(), parent).await?;
         if title.is_some() || body.is_some() {
-            store::update_page(pool(), id, 0, title.as_deref(), body.as_deref()).await?;
+            store::update_page(pool(), id, 0, title.as_deref(), body.as_deref(), None).await?;
         }
         let revision = store::page(pool(), id).await?.map(|page| page.revision);
         return Ok(
@@ -648,18 +648,20 @@ async fn write_page(input: WritePageInput) -> Done {
                 .map(tree::title)
                 .transpose()
                 .map_err(|error| error.to_string())?;
-            if let Some(parent) = parent {
-                tree::check_move(&nodes, id, parent).map_err(|error| error.to_string())?;
-            }
-            match store::update_page(pool(), id, expected, title.as_deref(), body.as_deref())
-                .await?
+            match store::update_page(
+                pool(),
+                id,
+                expected,
+                title.as_deref(),
+                body.as_deref(),
+                parent,
+            )
+            .await?
             {
                 Written::Saved => {}
+                Written::Refused(why) => return Err(why.into()),
                 Written::Stale => return Err(stale("page", expected, page.revision)),
                 Written::Missing => return Err("No page with that id.".into()),
-            }
-            if let Some(parent) = parent {
-                store::move_page(pool(), id, parent).await?;
             }
             (
                 "page",
@@ -672,22 +674,17 @@ async fn write_page(input: WritePageInput) -> Done {
                     "A database has no body; its rows do (write_page with a row id).".into(),
                 );
             }
-            if let Some(parent) = parent {
-                tree::check_move(&nodes, id, parent).map_err(|error| error.to_string())?;
-            }
-            if expected != database.revision {
-                return Err(stale("database", expected, database.revision));
-            }
-            if let Some(title) = &input.title {
-                let title = tree::title(title).map_err(|error| error.to_string())?;
-                match store::update_database(pool(), id, expected, &title).await? {
-                    Written::Saved => {}
-                    Written::Stale => return Err(stale("database", expected, database.revision)),
-                    Written::Missing => return Err("No database with that id.".into()),
-                }
-            }
-            if let Some(parent) = parent {
-                store::move_database(pool(), id, parent).await?;
+            let title = input
+                .title
+                .as_deref()
+                .map(tree::title)
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            match store::update_database(pool(), id, expected, title.as_deref(), parent).await? {
+                Written::Saved => {}
+                Written::Refused(why) => return Err(why.into()),
+                Written::Stale => return Err(stale("database", expected, database.revision)),
+                Written::Missing => return Err("No database with that id.".into()),
             }
             (
                 "database",
@@ -704,6 +701,7 @@ async fn write_page(input: WritePageInput) -> Done {
             }
             match store::update_row_text(pool(), id, expected, title, body.as_deref()).await? {
                 Written::Saved => {}
+                Written::Refused(why) => return Err(why.into()),
                 Written::Stale => return Err(stale("row", expected, row.revision)),
                 Written::Missing => return Err("No row with that id.".into()),
             }
