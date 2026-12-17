@@ -1248,6 +1248,17 @@ async fn create_database(input: CreateDatabaseInput) -> Done {
             .filter(|p| p.kind != PropertyKind::Title)
             .map(|p| p.name)
             .collect();
+        // The properties come after the database, so the first call may still be at it or have
+        // stopped half way.
+        if names.len() < input.properties.len() {
+            return Err(format!(
+                "This create came before and has {} of {} properties so far. Look again with \
+                 describe_database ({db}); if it stays so, add the rest with edit_property.",
+                names.len(),
+                input.properties.len()
+            )
+            .into());
+        }
         return Ok(
             json!({ "database_id": db, "title": database.name, "properties": names, "created": false, "note": MADE_BEFORE }),
         );
@@ -1787,6 +1798,12 @@ mod tests {
         let again = ok(create_database(once()).await);
         assert_eq!(first["database_id"], again["database_id"]);
         assert_eq!(again["properties"], json!(["Day"]));
+        // One that is not finished is not passed off as done.
+        let half: Id = first["database_id"].as_str().unwrap().parse().unwrap();
+        let day = store::properties(&pool, half).await.unwrap()[1].id;
+        store::delete_property(&pool, half, day).await.unwrap();
+        let unfinished = refused(create_database(once()).await);
+        assert!(unfinished.contains("has 0 of 1 properties"), "{unfinished}");
         // A create that failed half way does not keep its key.
         let wrong = json!({
             "title": "Bad", "key": "bad", "properties": [{ "name": "X", "type": "nonsense" }],
@@ -1798,7 +1815,7 @@ mod tests {
         assert!(
             latest
                 .iter()
-                .any(|c| c["kind"] == "property" && c["untrusted_content"]["title"] == "Day")
+                .any(|c| c["id"] == json!(day) && c["action"] == "deleted")
         );
 
         // A row: added, changed at its revision, refused at a stale one.
