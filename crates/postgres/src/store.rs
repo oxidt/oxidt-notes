@@ -848,7 +848,7 @@ fn stored_row(
     row: &sqlx::postgres::PgRow,
     values: &mut BTreeMap<Id, BTreeMap<String, Value>>,
 ) -> DatabaseRow {
-    // The demo has no accounts: every row is made and edited by nobody.
+    // Accounts are the app's; who wrote what is in the version history, by name.
     let nobody = Id::nil();
     let id: Id = row.get("id");
     DatabaseRow {

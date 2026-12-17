@@ -1,0 +1,16 @@
+[package]
+name = "oxidt-notes-postgres"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = ["oxidt"]
+description = "Postgres storage for oxidt-notes: pages, databases, rows, version history and trash"
+
+[dependencies]
+oxidt-notes-core = { path = "../core", version = "0.2.0" }
+serde_json = "1"
+# The app chooses the runtime and TLS features.
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "uuid", "json", "migrate", "macros"] }
+tokio = { version = "1", features = ["rt"] }

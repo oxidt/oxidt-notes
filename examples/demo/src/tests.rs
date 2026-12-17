@@ -1,5 +1,5 @@
 //! Storage and handler tests against Postgres: each test gets a fresh database from
-//! `DATABASE_URL` with the migrations applied (`#[sqlx::test]`).
+//! `DATABASE_URL` with the migrations applied (`#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]`).
 
 use oxidt_notes_core::{
     Id, Property, PropertyKind, PropertyType, RelationConfig, RelationLimit, formula,
@@ -95,7 +95,7 @@ fn refs(values: &[String]) -> Vec<&str> {
 }
 
 /// Run separately from the agent test, which also owns the process-wide pool.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 #[ignore = "just browser bundles the assets and runs this test alone"]
 async fn browser_controls(pool: PgPool) {
     let db = database(&pool, "Launch checklist").await;
@@ -155,7 +155,7 @@ async fn browser_controls(pool: PgPool) {
 }
 
 /// #1: a cell write names a row of another database; nothing may be written.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_relation_write_for_a_row_of_another_database_writes_nothing(pool: PgPool) {
     let (a, b, t) = (
         database(&pool, "A").await,
@@ -189,7 +189,7 @@ async fn a_relation_write_for_a_row_of_another_database_writes_nothing(pool: PgP
 
 /// #2: deleting the primary of a pair while links are written: every saved link survives
 /// on the remaining side.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn splitting_a_pair_keeps_links_written_meanwhile(pool: PgPool) {
     for _ in 0..5 {
         split_while_writing(&pool).await;
@@ -250,7 +250,7 @@ async fn futures_rows(pool: &PgPool, database: Id, n: usize) -> Vec<Id> {
 }
 
 /// #3: two saves of an empty "one row at most" cell at the same time keep one link.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn one_row_at_most_holds_under_concurrent_saves(pool: PgPool) {
     let (a, t) = (database(&pool, "A").await, database(&pool, "T").await);
     let link = property(&pool, a, "Link", relation(t, RelationLimit::One)).await;
@@ -279,7 +279,7 @@ async fn one_row_at_most_holds_under_concurrent_saves(pool: PgPool) {
 
 /// #4: in a same-database pair, ticking the row itself in the primary field and saving the
 /// form keeps the new self-link, although the unchanged synced field comes after it.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_row_form_keeps_a_new_self_link(pool: PgPool) {
     let a = database(&pool, "Tasks").await;
     let (primary, synced) = pair(&pool, a, a, RelationLimit::None).await;
@@ -303,7 +303,7 @@ async fn a_row_form_keeps_a_new_self_link(pool: PgPool) {
 
 /// #5: a row whose synced side holds more links than one write may set still saves its
 /// form when that field is unchanged.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_row_with_many_reverse_links_still_saves(pool: PgPool) {
     let (tasks, projects) = (
         database(&pool, "Tasks").await,
@@ -340,7 +340,7 @@ async fn a_row_with_many_reverse_links_still_saves(pool: PgPool) {
 
 /// #6: A sums B's rollup, which sums C's formula: each level is computed before the level
 /// above reads it.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_rollup_of_a_rollup_over_a_formula_reads_computed_values(pool: PgPool) {
     let (a, b, c) = (
         database(&pool, "A").await,
@@ -415,7 +415,7 @@ async fn stored(pool: &PgPool, property: Id) -> Vec<(Id, serde_json::Value)> {
 }
 
 /// Deleting an option clears the values that used it; a multi-select keeps its other options.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn deleting_an_option_clears_its_values(pool: PgPool) {
     use crate::edits::{self, Edited};
     use oxidt_notes_core::edit::OptionEdit;
@@ -487,7 +487,7 @@ async fn deleting_an_option_clears_its_values(pool: PgPool) {
 }
 
 /// A type change converts every value at once, counts first, and repairs the views.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_type_change_converts_values_and_repairs_views(pool: PgPool) {
     use crate::edits::{self, Edited};
     use oxidt_notes_core::{
@@ -575,7 +575,7 @@ async fn a_type_change_converts_values_and_repairs_views(pool: PgPool) {
 
 /// "One row at most" is refused while a cell links more; the other side comes and goes with
 /// the links kept.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_relation_limit_and_its_other_side_change_safely(pool: PgPool) {
     use crate::edits::{self, Edited};
     let (tasks, projects) = (
@@ -642,7 +642,7 @@ async fn a_relation_limit_and_its_other_side_change_safely(pool: PgPool) {
 
 /// Formulas store ids, so renaming a property they read keeps them working; a percent typed as
 /// 20 is stored as 0.2, which the formula reads.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_formula_survives_a_rename_and_reads_a_percent_as_a_fraction(pool: PgPool) {
     let db = database(&pool, "Grades").await;
     let share = property(
@@ -691,7 +691,7 @@ async fn a_formula_survives_a_rename_and_reads_a_percent_as_a_fraction(pool: PgP
 
 /// A row form whose relation field is refused changes nothing: not the title, not the other
 /// fields, not the links.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_refused_row_form_changes_nothing(pool: PgPool) {
     let (a, t) = (database(&pool, "A").await, database(&pool, "T").await);
     let note = property(&pool, a, "Note", PropertyKind::Text).await;
@@ -729,7 +729,7 @@ async fn a_refused_row_form_changes_nothing(pool: PgPool) {
 
 /// A row has a body, like a page; `has_content` says whether it has one, and a body for a
 /// row of another database writes nothing.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_row_has_a_body(pool: PgPool) {
     let (a, b) = (database(&pool, "A").await, database(&pool, "B").await);
     let r = row(&pool, a, "r").await;
@@ -764,7 +764,7 @@ async fn a_row_has_a_body(pool: PgPool) {
 /// database readable: the property is listed apart with the reason, its values stay stored, a
 /// formula that reads it is broken as if it were deleted, and it can still be deleted. Reading
 /// changes nothing that is stored.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn an_unreadable_property_or_view_leaves_the_database_readable(pool: PgPool) {
     let (a, b) = (database(&pool, "A").await, database(&pool, "B").await);
     let size = property(&pool, a, "Size", PropertyKind::Text).await;
@@ -874,7 +874,7 @@ async fn an_unreadable_property_or_view_leaves_the_database_readable(pool: PgPoo
 /// meanwhile never blocks it, one's own consecutive saves never go stale, and a value changed
 /// underneath is refused without writing, answering the current tag so a second save replaces
 /// it knowingly. The title and the body follow the same rule.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_field_save_is_refused_only_when_that_field_changed_underneath(pool: PgPool) {
     use oxidt_notes_core::value_tag;
     use store::CellWrite;
@@ -981,7 +981,7 @@ async fn a_field_save_is_refused_only_when_that_field_changed_underneath(pool: P
 /// A link written from one side of a two-way relation changes what the rows on the other side
 /// show, so their revisions move: a stale write there is refused instead of undoing it. A
 /// one-way relation's targets show nothing, and keep theirs.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_link_moves_the_revision_of_the_rows_on_the_other_side(pool: PgPool) {
     let (a, b) = (database(&pool, "A").await, database(&pool, "B").await);
     let (primary, _) = pair(&pool, a, b, RelationLimit::None).await;
@@ -1019,7 +1019,7 @@ async fn a_link_moves_the_revision_of_the_rows_on_the_other_side(pool: PgPool) {
 
 /// A page's title and body are guarded as a row's are: a save naming what its editor showed is
 /// refused, with the current value, when someone else changed it meanwhile.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_page_title_or_body_changed_underneath_is_not_overwritten(pool: PgPool) {
     use oxidt_notes_core::value_tag;
     use store::CellWrite;
@@ -1066,7 +1066,7 @@ async fn a_page_title_or_body_changed_underneath_is_not_overwritten(pool: PgPool
 /// Every write to a page or row records a version: one actor's saves within five minutes
 /// fold into one, another actor starts a new one, a restore adds a version and gives the old
 /// content back, and only the newest `KEPT_VERSIONS` stay.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn pages_and_rows_keep_a_bounded_history(pool: PgPool) {
     use oxidt_notes_core::history::{KEPT_VERSIONS, VersionKind};
     // A page: title and body saved by "You" fold into one version.
@@ -1165,7 +1165,7 @@ async fn pages_and_rows_keep_a_bounded_history(pool: PgPool) {
 /// Two writers editing one body from the same text: changes to different lines both stay, the
 /// second save is merged and recorded as that writer's version; changes to the same line still
 /// conflict, and the losing text stays in the history. Titles are never merged.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn two_writers_on_different_lines_both_keep_theirs(pool: PgPool) {
     use oxidt_notes_core::{history::VersionKind, value_tag};
     use store::CellWrite;
@@ -1285,7 +1285,7 @@ async fn two_writers_on_different_lines_both_keep_theirs(pool: PgPool) {
 /// A title or body save refused because someone else changed it keeps the refused text as a
 /// conflict copy in the history, so no choice in the conflict loses writing; trying again with
 /// the same text keeps one copy.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_losing_title_or_body_stays_in_the_history(pool: PgPool) {
     use oxidt_notes_core::{history::VersionKind, value_tag};
     let page = store::create_page(&pool, None).await.unwrap();
@@ -1336,7 +1336,7 @@ async fn a_losing_title_or_body_stays_in_the_history(pool: PgPool) {
 /// on the exact batch; something trashed earlier keeps its own; a root whose parent is gone or
 /// trashed restores at the top level; a row waits for its database. Links to a trashed row are
 /// hidden, kept through edits of the other side, and back on restore.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn trashed_things_are_not_seen_by_ordinary_reads(pool: PgPool) {
     let (a, b) = (database(&pool, "A").await, database(&pool, "B").await);
     let (link, _) = pair(&pool, a, b, RelationLimit::None).await;
@@ -1488,7 +1488,7 @@ async fn trashed_things_are_not_seen_by_ordinary_reads(pool: PgPool) {
 /// Trash: `read::read` (the database page and the agent's query) leaves trashed rows out of
 /// links, rollup inputs, related pages and the relation pickers, and reads a trashed target
 /// database as empty.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_database_read_leaves_trashed_rows_out(pool: PgPool) {
     let (a, b) = (database(&pool, "A").await, database(&pool, "B").await);
     let link = property(&pool, a, "Bs", relation(b, RelationLimit::None)).await;
@@ -1554,7 +1554,7 @@ async fn a_database_read_leaves_trashed_rows_out(pool: PgPool) {
 
 /// `[[links]]`: what can be linked to leaves the trash out, so a link to a trashed page reads
 /// as the literal text; "Linked from" finds the pages and rows that link here, by id or title.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn links_resolve_to_what_is_not_trashed_and_know_where_they_come_from(pool: PgPool) {
     use oxidt_notes_core::page_links::{resolve, shown};
     let plan = store::create_page(&pool, None).await.unwrap();
@@ -1674,7 +1674,7 @@ fn a_move_to_the_trash_says_what_went() {
 /// A reference to a page (the demo's stand-in for an app's own things): stored as the page's
 /// id, read back as its current title with its address, offered in the picker; a page in the
 /// trash reads as missing, and the stored id stays for a restore.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_reference_points_at_a_page_and_hides_one_in_the_trash(pool: PgPool) {
     use oxidt_notes_core::{CellDisplay, ReferenceConfig, cell_display};
     use std::collections::HashMap;
@@ -1746,7 +1746,7 @@ async fn a_reference_points_at_a_page_and_hides_one_in_the_trash(pool: PgPool) {
 /// A picker gets a first page of choices, not the target's whole database, and a read loads
 /// only the target rows its rows link to; `find` searches one picker for a page without
 /// script.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_read_loads_linked_targets_and_a_first_page_of_choices(pool: PgPool) {
     let (a, b) = (database(&pool, "A").await, database(&pool, "B").await);
     let link = property(&pool, a, "Bs", relation(b, RelationLimit::None)).await;
@@ -1791,7 +1791,7 @@ async fn a_read_loads_linked_targets_and_a_first_page_of_choices(pool: PgPool) {
 
 /// A dragged column edge stores that column's width in that view only, within the widths a
 /// column can have; a view that names no columns yet keeps their order.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_column_width_is_stored_for_one_column_of_one_view(pool: PgPool) {
     use oxidt_notes_core::view_properties;
     let db = database(&pool, "Tasks").await;
@@ -1851,7 +1851,7 @@ async fn a_column_width_is_stored_for_one_column_of_one_view(pool: PgPool) {
 
 /// A read pairs a row's values with its revision: values older than the revision would let
 /// the reader overwrite a change it never saw.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_read_never_pairs_old_values_with_a_newer_revision(pool: PgPool) {
     let db = database(&pool, "Tasks").await;
     let hours = property(&pool, db, "Hours", PropertyKind::Number(Default::default())).await;
@@ -1888,7 +1888,7 @@ async fn a_read_never_pairs_old_values_with_a_newer_revision(pool: PgPool) {
 
 /// A version holds what its own actor wrote, also when the next write waits right behind it
 /// (one connection, so the second write takes it as soon as the first lets go).
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_version_is_credited_to_who_wrote_it(pool: PgPool) {
     let page = store::create_page(&pool, None).await.unwrap();
     let db = database(&pool, "Tasks").await;
@@ -1930,7 +1930,7 @@ async fn a_version_is_credited_to_who_wrote_it(pool: PgPool) {
 
 /// A move names the revision it was decided at, and goes with the rest of the write or not
 /// at all.
-#[sqlx::test]
+#[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
 async fn a_stale_or_impossible_move_writes_nothing(pool: PgPool) {
     let home = store::create_page(&pool, None).await.unwrap();
     let page = store::create_page(&pool, None).await.unwrap();

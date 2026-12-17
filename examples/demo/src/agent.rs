@@ -1628,7 +1628,7 @@ mod tests {
     }
 
     /// The tools read the app's pool. The browser test sets it in a separate run.
-    #[sqlx::test]
+    #[sqlx::test(migrator = "oxidt_notes_postgres::MIGRATOR")]
     async fn writes_check_the_revision_and_deletes_take_two_calls(pool: PgPool) {
         crate::POOL
             .set(pool.clone())

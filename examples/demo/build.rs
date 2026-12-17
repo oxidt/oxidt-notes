@@ -7,13 +7,7 @@ fn main() {
     if std::fs::read_to_string("oxidt-ui.css").ok().as_deref() != Some(import.as_str()) {
         std::fs::write("oxidt-ui.css", import).unwrap();
     }
-    for path in [
-        "tailwind.css",
-        "src",
-        "assets",
-        "../../src/components",
-        "migrations",
-    ] {
+    for path in ["tailwind.css", "src", "assets", "../../src/components"] {
         println!("cargo::rerun-if-changed={path}");
     }
     println!("cargo::rerun-if-changed={theme}");

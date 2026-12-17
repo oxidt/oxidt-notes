@@ -16,6 +16,7 @@ jiff = "0.2"
 oxidt-genui = { git = "https://github.com/oxidt/genui", tag = "v0.6.1", features = ["topcoat"] }
 oxidt-markdown-editor = { git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-markdown-editor-v0.7.1", features = ["topcoat"] }
 oxidt-notes-core = { path = "../../crates/core", features = ["schemars"] }
+oxidt-notes-postgres = { path = "../../crates/postgres" }
 # Hands its theme path to build.rs as DEP_OXIDT_UI_THEME.
 oxidt-ui = { git = "https://github.com/oxidt/oxidt-ui", tag = "v0.3.1" }
 # Agent access: the MCP server at `/mcp` (streamable HTTP).
