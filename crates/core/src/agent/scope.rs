@@ -87,6 +87,11 @@ impl PageScope {
             for key in filled {
                 properties.remove(*key);
             }
+            // Refused by `arguments`.
+            if name == "trash" {
+                properties.remove("purge");
+                properties.remove("confirm");
+            }
         }
         if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
             required.retain(|key| !key.as_str().is_some_and(|key| filled.contains(&key)));
@@ -132,12 +137,25 @@ impl PageScope {
                 }
             }
         }
-        // On a database page a whole-database delete names this database only.
-        if let (Self::Database(database), "delete") = (self, name)
-            && arguments.get("kind").and_then(Value::as_str) == Some("database")
-            && arguments.get("id").and_then(Value::as_str) != Some(&database.to_string())
-        {
-            return Err("delete: on this page only this database can be deleted.".to_owned());
+        // On a database page only what is in this database can go, or the database itself. A
+        // page would be another one: its id was not checked against anything.
+        if let (Self::Database(database), "delete") = (self, name) {
+            let text = |key: &str| arguments.get(key).and_then(Value::as_str).map(str::trim);
+            match text("kind") {
+                Some("database") if text("id") != Some(&database.to_string()) => {
+                    return Err(
+                        "delete: on this page only this database can be deleted.".to_owned()
+                    );
+                }
+                Some("page") => {
+                    return Err("delete: open the page to delete it.".to_owned());
+                }
+                _ => {}
+            }
+        }
+        // It cannot be undone, and the trash holds more than this page.
+        if name == "trash" && arguments.get("purge").is_some_and(|id| !id.is_null()) {
+            return Err("trash: a person deletes for good, in the trash.".to_owned());
         }
         Ok(arguments)
     }
@@ -210,5 +228,45 @@ mod tests {
                 )
                 .is_err()
         );
+        // A page is never what is open on a database page, so none can be deleted there.
+        for kind in ["page", " page "] {
+            assert!(
+                PageScope::Database(database)
+                    .arguments(
+                        "delete",
+                        json!({ "kind": kind, "id": page.to_string(), "confirm": true })
+                    )
+                    .is_err()
+            );
+        }
+        // The same for a database named with a space, which the tool itself trims.
+        assert!(
+            PageScope::Database(database)
+                .arguments(
+                    "delete",
+                    json!({ "kind": " database", "id": Id::now_v7().to_string() })
+                )
+                .is_err()
+        );
+        // Deleting for good is for a person: no page's trash tool purges.
+        for scope in [
+            PageScope::Database(database),
+            PageScope::Row { database, row },
+            PageScope::Page(page),
+        ] {
+            assert!(
+                scope
+                    .arguments(
+                        "trash",
+                        json!({ "purge": page.to_string(), "confirm": true })
+                    )
+                    .is_err()
+            );
+            assert!(
+                scope
+                    .arguments("trash", json!({ "restore": page.to_string() }))
+                    .is_ok()
+            );
+        }
     }
 }

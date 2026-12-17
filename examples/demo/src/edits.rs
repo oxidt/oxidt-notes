@@ -71,7 +71,7 @@ async fn settle(tx: &mut PgConnection, database: Id) -> Result<()> {
         write_kind(tx, *id, kind).await?;
     }
     for (id, config) in &settled.views {
-        store::save_view(&mut *tx, database, *id, config).await?;
+        store::save_view_in(&mut *tx, database, *id, config).await?;
     }
     Ok(())
 }
@@ -84,7 +84,7 @@ pub async fn set_config(
     id: Id,
     kind: &PropertyKind,
 ) -> Result<Edited> {
-    let mut tx = pool.begin().await?;
+    let mut tx = store::write(pool).await?;
     let Some(property) = lock_property(&mut tx, database, id).await? else {
         return Ok(Edited::NotFound);
     };
@@ -107,7 +107,7 @@ pub async fn edit_options(
     id: Id,
     change: edit::OptionEdit,
 ) -> Result<(Edited, usize)> {
-    let mut tx = pool.begin().await?;
+    let mut tx = store::write(pool).await?;
     let Some(property) = lock_property(&mut tx, database, id).await? else {
         return Ok((Edited::NotFound, 0));
     };
@@ -184,7 +184,7 @@ pub async fn type_change_counts(
     id: Id,
     to: PropertyType,
 ) -> Result<Option<(Property, usize, usize)>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = store::write(pool).await?;
     let Some(property) = lock_property(&mut tx, database, id).await? else {
         return Ok(None);
     };
@@ -200,7 +200,7 @@ pub async fn type_change_counts(
 /// Changes a property's type: every value converted (or cleared) as `convert` says, the new
 /// type and config stored, formulas retyped and views repaired, all at once.
 pub async fn change_type(pool: &PgPool, database: Id, id: Id, to: PropertyType) -> Result<Edited> {
-    let mut tx = pool.begin().await?;
+    let mut tx = store::write(pool).await?;
     let Some(property) = lock_property(&mut tx, database, id).await? else {
         return Ok(Edited::NotFound);
     };
@@ -241,7 +241,7 @@ pub async fn set_relation(
     limit: RelationLimit,
     two_way: bool,
 ) -> Result<Edited> {
-    let mut tx = pool.begin().await?;
+    let mut tx = store::write(pool).await?;
     let Some(config) = store::relation_in(&mut tx, database, id).await? else {
         return Ok(Edited::NotFound);
     };
