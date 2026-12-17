@@ -7,11 +7,13 @@ use oxidt_notes_core::{
     DatabaseRow, DatabaseView, Id, Property, PropertyKind, RelationConfig, RelationLimit,
     TimestampMillis, UnreadableProperty, ViewColumn, ViewConfig, ViewType,
     history::{KEPT_VERSIONS, RowSnapshot, VersionKind, folds, restore_plan, snapshot_of},
-    tree::{Node, NodeKind, check_move},
+    tree::{Node, NodeKind, check_move, check_parent},
     value_tag,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Row};
+
+use crate::keys::{Created, Key, claim};
 
 pub type Result<T> = std::result::Result<T, sqlx::Error>;
 
@@ -42,13 +44,15 @@ pub fn now() -> i64 {
 }
 
 /// Begins a write. One runs at a time, so what it read first (the tree, a revision, a limit)
-/// still holds when it commits, and its history is its own. Nothing is kept until the caller
+/// still holds when it commits, and its history and changes are the current actor's. Nothing is kept until the caller
 /// commits. Inside it, read through the transaction, never the pool.
 pub async fn write(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('oxidt-notes:' || current_schema(), 0))",
+        "SELECT pg_advisory_xact_lock(hashtextextended('oxidt-notes:' || current_schema(), 0)), \
+         set_config('oxidt_notes.actor', $1, true)",
     )
+    .bind(crate::actor::current())
     .execute(&mut *tx)
     .await?;
     Ok(tx)
@@ -99,8 +103,39 @@ pub async fn database(pool: &PgPool, id: Id) -> Result<Option<Database>> {
 
 /// A new database under `parent`, with its title property and a table view.
 pub async fn create_database(pool: &PgPool, name: &str, parent: Option<Id>) -> Result<Id> {
-    let (id, title) = (Id::now_v7(), Id::now_v7());
+    let id = Id::now_v7();
     let mut tx = write(pool).await?;
+    insert_database(&mut tx, id, name, parent).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// [`create_database`], safe to send again with a key; a parent that cannot take it refuses.
+pub async fn create_database_once(
+    pool: &PgPool,
+    name: &str,
+    parent: Option<Id>,
+    key: Option<Key<'_>>,
+) -> Result<Created> {
+    let mut tx = write(pool).await?;
+    let created = claim(&mut tx, key, Id::now_v7()).await?;
+    let Created::New(id) = created else {
+        return Ok(created);
+    };
+    if let Err(error) = check_parent(&tree(&mut *tx).await?, parent) {
+        return Ok(Created::Refused(error.to_string()));
+    }
+    insert_database(&mut tx, id, name, parent).await?;
+    tx.commit().await?;
+    Ok(created)
+}
+
+async fn insert_database(
+    tx: &mut sqlx::PgConnection,
+    id: Id,
+    name: &str,
+    parent: Option<Id>,
+) -> Result<()> {
     sqlx::query("INSERT INTO databases (id, parent_id, name, created_at) VALUES ($1, $2, $3, $4)")
         .bind(id)
         .bind(parent)
@@ -120,12 +155,11 @@ pub async fn create_database(pool: &PgPool, name: &str, parent: Option<Id>) -> R
         "INSERT INTO properties (id, database_id, name, type, config, position) \
          VALUES ($1, $2, 'Name', 'title', '{}', 0)",
     )
-    .bind(title)
+    .bind(Id::now_v7())
     .bind(id)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(id)
+    Ok(())
 }
 
 /// Renames a database and moves it under another page (each `None` keeps it; the name is
@@ -901,8 +935,20 @@ pub async fn rows(pool: &PgPool, database_id: Id) -> Result<Vec<DatabaseRow>> {
 
 /// Adds a row after the others.
 pub async fn add_row(pool: &PgPool, database_id: Id, title: &str) -> Result<Id> {
-    let mut tx = write(pool).await?;
     let id = Id::now_v7();
+    let mut tx = write(pool).await?;
+    add_row_in(&mut tx, database_id, id, title).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// [`add_row`] inside `tx`, which the caller commits.
+pub(crate) async fn add_row_in(
+    tx: &mut sqlx::PgConnection,
+    database_id: Id,
+    id: Id,
+    title: &str,
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO rows (id, database_id, title, position, created_at, updated_at) \
          VALUES ($1, $2, $3, \
@@ -914,8 +960,7 @@ pub async fn add_row(pool: &PgPool, database_id: Id, title: &str) -> Result<Id> 
     .bind(now())
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-    Ok(id)
+    Ok(())
 }
 
 /// What a write that names a revision came to.
@@ -1336,6 +1381,40 @@ pub async fn create_page(pool: &PgPool, parent: Option<Id>) -> Result<Id> {
     Ok(id)
 }
 
+/// A new page with its text (both already checked by `tree`), safe to send again with a key;
+/// a parent that cannot take it refuses.
+pub async fn create_page_once(
+    pool: &PgPool,
+    parent: Option<Id>,
+    title: &str,
+    body: &str,
+    key: Option<Key<'_>>,
+) -> Result<Created> {
+    let mut tx = write(pool).await?;
+    let created = claim(&mut tx, key, Id::now_v7()).await?;
+    let Created::New(id) = created else {
+        return Ok(created);
+    };
+    if let Err(error) = check_parent(&tree(&mut *tx).await?, parent) {
+        return Ok(Created::Refused(error.to_string()));
+    }
+    sqlx::query(
+        "INSERT INTO pages (id, parent_id, title, body, created_at) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(parent)
+    .bind(title)
+    .bind(body)
+    .bind(now())
+    .execute(&mut *tx)
+    .await?;
+    if !title.is_empty() || !body.is_empty() {
+        record_page(&mut tx, id, VersionKind::Edit).await?;
+    }
+    tx.commit().await?;
+    Ok(created)
+}
+
 /// Sets a page's title (`text` = "title") or body ("body"), with `base` as for [`set_value`];
 /// a stale body is merged when `base_text` allows (`merge_body`).
 async fn set_page_text(
@@ -1569,7 +1648,7 @@ async fn record(
     if kind == VersionKind::Edit
         && let Some(latest) = &latest
         && let Ok(meta) = version_meta(latest)
-        && folds(meta.kind, meta.created_at, &meta.actor, actor, at)
+        && folds(meta.kind, meta.created_at, &meta.actor, &actor, at)
     {
         sqlx::query(
             "UPDATE versions SET title = $2, body = $3, vals = $4, updated_at = $5 WHERE id = $1",

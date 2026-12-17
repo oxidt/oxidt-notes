@@ -8,7 +8,10 @@ use oxidt_notes_core::{
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
-use crate::store::{self, Result};
+use crate::{
+    keys::{Created, Key, claim},
+    store::{self, Result},
+};
 
 /// What a relation write came to.
 #[derive(Debug, PartialEq)]
@@ -122,4 +125,42 @@ pub async fn save_row_form(
         tx.commit().await?;
     }
     Ok(outcome)
+}
+
+/// A new row from its whole form, in one transaction: a refusal leaves nothing behind. Safe
+/// to send again with a key.
+pub async fn create_row(
+    pool: &PgPool,
+    database: Id,
+    properties: &[Property],
+    fields: &[(String, String)],
+    style: &oxidt_notes_core::numbers::NumberStyle,
+    key: Option<Key<'_>>,
+) -> Result<Created> {
+    let form = match row_form(properties, fields, style) {
+        Ok(form) => form,
+        Err(message) => return Ok(Created::Refused(message)),
+    };
+    let mut tx = store::write(pool).await?;
+    let created = claim(&mut tx, key, Id::now_v7()).await?;
+    let Created::New(id) = created else {
+        return Ok(created);
+    };
+    let gone = || Created::Refused("No such database.".to_owned());
+    let there = sqlx::query("SELECT 1 FROM databases WHERE id = $1 AND deleted_at IS NULL")
+        .bind(database)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if there.is_none() {
+        return Ok(gone());
+    }
+    store::add_row_in(&mut tx, database, id, &form.title).await?;
+    store::save_row_in(&mut tx, database, id, &form.title, &form.values, None).await?;
+    match save_row(&mut tx, database, id, properties, &form.relations).await? {
+        Outcome::Saved => {}
+        Outcome::Refused(message) => return Ok(Created::Refused(message)),
+        Outcome::NotFound | Outcome::Stale => return Ok(gone()),
+    }
+    tx.commit().await?;
+    Ok(created)
 }
