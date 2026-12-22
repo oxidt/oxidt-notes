@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use crate::{CellDisplay, Property, PropertyKind, value_display};
+use crate::{CellDisplay, Property, PropertyKind, value_display_in};
 
 /// A value longer than this is not repeated on a button.
 const NAMED: usize = 24;
@@ -46,8 +46,8 @@ fn too_long(kind: &PropertyKind) -> (&'static str, &'static str) {
 }
 
 /// A conflict on one stored value of `property`: what it is now (`theirs`) and what the person
-/// tried to write (`mine`), both as stored. Numbers are named in English; [`of_value_in`]
-/// names them in a person's marks.
+/// tried to write (`mine`), both as stored. Numbers are named in English and
+/// times in UTC; [`of_value_in`] names them as a person reads them.
 #[must_use]
 pub fn of_value(property: &Property, theirs: Option<&Value>, mine: Option<&Value>) -> Conflict {
     of_value_in(
@@ -55,19 +55,22 @@ pub fn of_value(property: &Property, theirs: Option<&Value>, mine: Option<&Value
         theirs,
         mine,
         &crate::numbers::NumberStyle::ENGLISH,
+        &jiff::tz::TimeZone::UTC,
     )
 }
 
-/// [`of_value`] for a person who reads numbers in `style`: "Keep 1.234,5".
+/// [`of_value`] for a person who reads numbers in `style` ("Keep 1.234,5") and times in
+/// `time_zone`.
 #[must_use]
 pub fn of_value_in(
     property: &Property,
     theirs: Option<&Value>,
     mine: Option<&Value>,
     style: &crate::numbers::NumberStyle,
+    time_zone: &jiff::tz::TimeZone,
 ) -> Conflict {
-    let theirs_shown = value_display(property, theirs);
-    let mine_shown = value_display(property, mine);
+    let theirs_shown = value_display_in(property, theirs, time_zone);
+    let mine_shown = value_display_in(property, mine, time_zone);
     if property.kind == PropertyKind::Checkbox {
         let ticked = theirs_shown == CellDisplay::Checkbox(true);
         return Conflict {
@@ -202,7 +205,14 @@ mod tests {
             symbol_after: true,
             percent_space: true,
         };
-        let c = of_value_in(&money, Some(&json!(1234.5)), Some(&json!(2)), &german);
+        let berlin = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
+        let c = of_value_in(
+            &money,
+            Some(&json!(1234.5)),
+            Some(&json!(2)),
+            &german,
+            &berlin,
+        );
         assert_eq!(
             said(&c),
             (
@@ -210,6 +220,13 @@ mod tests {
                 "Keep 1.234,50\u{a0}€",
                 "Use 2,00\u{a0}€",
             )
+        );
+        // A time is the one its cell shows.
+        let due = property("date", json!({}));
+        let late = json!({ "start": "2026-12-21T23:30:00Z" });
+        assert_eq!(
+            of_value_in(&due, Some(&late), None, &german, &berlin).keep,
+            "Keep Dec 22, 2026 00:30"
         );
         // An agent's stay English.
         assert_eq!(

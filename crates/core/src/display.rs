@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, Zoned};
 use serde_json::Value;
 
 use crate::formula::Member;
@@ -18,45 +20,69 @@ use crate::{
 /// they read (`rollups::number_formats`). A rollup missing here shows its number plainly.
 pub type NumberFormats = HashMap<Id, NumberConfig>;
 
-/// Narrow sorted, computed rows to those matching a substring in any one visible cell.
-/// Pass [`crate::view_properties`] and the same catalog as the renderer. Checkboxes match
-/// `true` or `false`, and numbers match with or without their spaces (`75%` finds `75 %`).
-/// Blank searches leave the rows alone.
-pub fn search_rows(
-    rows: &mut Vec<DatabaseRow>,
-    search: &str,
-    columns: &[&Property],
-    people: &HashMap<Id, Member>,
-    related_pages: &BTreeMap<String, RelatedPage>,
-    number_formats: &NumberFormats,
-    tr: &dyn Fn(&str) -> String,
-) {
-    let needle = search.trim().to_lowercase();
-    if needle.is_empty() {
-        return;
+/// A search over the cells a reader sees, for [`search_rows`] and [`crate::PageRequest`].
+/// Everything but `text` is what the renderer passes to [`cell_display_in`].
+#[derive(Clone, Copy)]
+pub struct RowSearch<'a> {
+    /// A blank text finds every row.
+    pub text: &'a str,
+    /// The visible properties: [`crate::view_properties`].
+    pub columns: &'a [&'a Property],
+    pub people: &'a HashMap<Id, Member>,
+    pub related_pages: &'a BTreeMap<String, RelatedPage>,
+    pub number_formats: &'a NumberFormats,
+    pub time_zone: &'a TimeZone,
+    /// The renderer's catalog, for numbers and dates in the reader's words.
+    pub tr: &'a dyn Fn(&str) -> String,
+}
+
+impl<'a> RowSearch<'a> {
+    pub(crate) fn needle(&self) -> String {
+        self.text.trim().to_lowercase()
     }
-    // `localize` sets signs and symbols apart with no-break spaces, which nobody types.
-    let packed = |text: &str| text.split_whitespace().collect::<String>();
-    let number_needle = packed(&needle);
-    let style = crate::numbers::NumberStyle::from_catalog(tr);
-    rows.retain(|row| {
-        columns.iter().any(|property| {
-            let text = match cell_display(property, row, people, related_pages, number_formats) {
-                CellDisplay::Empty | CellDisplay::Invalid(_) | CellDisplay::Error(_) => {
-                    return false;
-                }
-                CellDisplay::Checkbox(value) => value.to_string(),
-                CellDisplay::Number(text) => {
-                    let shown = crate::numbers::localize(&text, &style).to_lowercase();
-                    return packed(&shown).contains(&number_needle);
-                }
-                CellDisplay::Date(text) => crate::text::translate_date(&text, tr),
-                CellDisplay::Text(text) | CellDisplay::Link { label: text, .. } => text,
-                cell => cell.words(),
-            };
-            text.to_lowercase().contains(&needle)
-        })
-    });
+
+    /// Whether a row has the text in any one visible cell.
+    pub(crate) fn matcher(self) -> impl Fn(&DatabaseRow) -> bool + 'a {
+        // `localize` sets signs and symbols apart with no-break spaces, which nobody types.
+        let packed = |text: &str| text.split_whitespace().collect::<String>();
+        let needle = self.needle();
+        let number_needle = packed(&needle);
+        let style = crate::numbers::NumberStyle::from_catalog(self.tr);
+        move |row| {
+            needle.is_empty()
+                || self.columns.iter().any(|property| {
+                    let text = match cell_display_in(
+                        property,
+                        row,
+                        self.people,
+                        self.related_pages,
+                        self.number_formats,
+                        self.time_zone,
+                    ) {
+                        CellDisplay::Empty | CellDisplay::Invalid(_) | CellDisplay::Error(_) => {
+                            return false;
+                        }
+                        CellDisplay::Checkbox(value) => value.to_string(),
+                        CellDisplay::Number(text) => {
+                            let shown = crate::numbers::localize(&text, &style).to_lowercase();
+                            return packed(&shown).contains(&number_needle);
+                        }
+                        CellDisplay::Date(text) => crate::text::translate_date(&text, self.tr),
+                        CellDisplay::Text(text) | CellDisplay::Link { label: text, .. } => text,
+                        cell => cell.words(),
+                    };
+                    text.to_lowercase().contains(&needle)
+                })
+        }
+    }
+}
+
+/// Narrow computed rows to those matching a substring in any one visible cell, in the same
+/// order. Checkboxes match `true` or `false`, and numbers match with or without their spaces
+/// (`75%` finds `75 %`). To read the matches in pages, set [`crate::PageRequest::search`]
+/// instead: a page searched afterwards has the wrong count.
+pub fn search_rows(rows: &mut Vec<DatabaseRow>, search: RowSearch<'_>) {
+    rows.retain(search.matcher());
 }
 
 /// One option of a select, multi-select or status cell.
@@ -162,7 +188,7 @@ pub fn number_config<'a>(
 /// What the cell of `row` under `property` shows. `row` has its computed values (see
 /// [`crate::compute`]); `people` and `related_pages` are those of the same read, and
 /// `number_formats` how rollups show their numbers. Dates follow their property's date and
-/// time format; "relative" counts from today in UTC.
+/// time format, with times and "relative" in UTC; [`cell_display_in`] takes the reader's zone.
 #[must_use]
 pub fn cell_display(
     property: &Property,
@@ -171,16 +197,39 @@ pub fn cell_display(
     related_pages: &BTreeMap<String, RelatedPage>,
     number_formats: &NumberFormats,
 ) -> CellDisplay {
+    cell_display_in(
+        property,
+        row,
+        people,
+        related_pages,
+        number_formats,
+        &TimeZone::UTC,
+    )
+}
+
+/// [`cell_display`] for a person in `time_zone`: times show there and "Today" is their day.
+/// Pass the zone of the read's [`crate::QueryContext`], so a cell shows the day it filters by.
+/// A date without a time is the same day everywhere.
+#[must_use]
+pub fn cell_display_in(
+    property: &Property,
+    row: &DatabaseRow,
+    people: &HashMap<Id, Member>,
+    related_pages: &BTreeMap<String, RelatedPage>,
+    number_formats: &NumberFormats,
+    time_zone: &TimeZone,
+) -> CellDisplay {
+    let now = Timestamp::now().to_zoned(time_zone.clone());
     let name = |id: &Id| people.get(id).map(|member| member.name.clone());
     let names = |ids: &[Id]| ids.iter().filter_map(name).collect::<Vec<_>>().join(", ");
     let raw = row.values.get(&property.id.to_string());
     match &property.kind {
         PropertyKind::Title => return text(row.title.clone()),
         PropertyKind::CreatedTime(config) => {
-            return CellDisplay::Date(time_text(&row.created_at.to_string(), config));
+            return CellDisplay::Date(time_text(&row.created_at.to_string(), config, &now));
         }
         PropertyKind::LastEditedTime(config) => {
-            return CellDisplay::Date(time_text(&row.updated_at.to_string(), config));
+            return CellDisplay::Date(time_text(&row.updated_at.to_string(), config, &now));
         }
         PropertyKind::CreatedBy => return text(names(&[row.created_by])),
         PropertyKind::LastEditedBy => return text(names(&[row.updated_by])),
@@ -188,7 +237,8 @@ pub fn cell_display(
         PropertyKind::Reference(_) => return text(crate::references::titles(raw, related_pages)),
         PropertyKind::Rollup(config) => {
             return raw.map_or(CellDisplay::Empty, |value| {
-                let shown = rollups::shown_text(config, value, number_formats.get(&property.id));
+                let format = number_formats.get(&property.id);
+                let shown = rollups::shown_text_in(config, value, format, &now);
                 if value.is_number() {
                     CellDisplay::Number(shown)
                 } else {
@@ -198,7 +248,7 @@ pub fn cell_display(
         }
         PropertyKind::Formula(_) => {
             return raw.map_or(CellDisplay::Empty, |value| {
-                computed(value, people, related_pages)
+                computed(value, people, related_pages, &now)
             });
         }
         PropertyKind::Button(config) => {
@@ -262,8 +312,8 @@ pub fn cell_display(
         CellValue::Choice(id) => CellDisplay::Tags(tag(&id).into_iter().collect()),
         CellValue::Choices(ids) => CellDisplay::Tags(ids.iter().filter_map(|id| tag(id)).collect()),
         CellValue::Date(date) => CellDisplay::Date(match &property.kind {
-            PropertyKind::Date(config) => date_text(&date, config, today()),
-            _ => date_text(&date, &DateConfig::default(), today()),
+            PropertyKind::Date(config) => date_text(&date, config, &now),
+            _ => date_text(&date, &DateConfig::default(), &now),
         }),
         CellValue::People(ids) => text(names(&ids)),
         CellValue::Checked => CellDisplay::Checkbox(true),
@@ -281,8 +331,19 @@ pub fn cell_display(
 
 /// What one stored value of `property` shows, as its cell would: for a message that names a
 /// value outside a row, such as "Changed to 31 h". Only stored kinds; a computed one is empty.
+/// Times are in UTC; [`value_display_in`] takes the reader's zone.
 #[must_use]
 pub fn value_display(property: &Property, raw: Option<&Value>) -> CellDisplay {
+    value_display_in(property, raw, &TimeZone::UTC)
+}
+
+/// [`value_display`] for a person in `time_zone`, as [`cell_display_in`].
+#[must_use]
+pub fn value_display_in(
+    property: &Property,
+    raw: Option<&Value>,
+    time_zone: &TimeZone,
+) -> CellDisplay {
     let nobody = Id::nil();
     let row = DatabaseRow {
         id: nobody,
@@ -302,12 +363,13 @@ pub fn value_display(property: &Property, raw: Option<&Value>) -> CellDisplay {
         hidden_links: BTreeMap::new(),
         preview: None,
     };
-    cell_display(
+    cell_display_in(
         property,
         &row,
         &HashMap::new(),
         &BTreeMap::new(),
         &HashMap::new(),
+        time_zone,
     )
 }
 
@@ -335,6 +397,7 @@ fn computed(
     value: &Value,
     people: &HashMap<Id, Member>,
     related_pages: &BTreeMap<String, RelatedPage>,
+    now: &Zoned,
 ) -> CellDisplay {
     let word = |word: &str| {
         word.parse::<Id>()
@@ -347,13 +410,13 @@ fn computed(
         Value::String(value) => word(value),
         Value::Number(number) => number.as_f64().map(plain).unwrap_or_default(),
         Value::Bool(flag) => flag.to_string(),
-        Value::Object(_) => date_json(value).unwrap_or_default(),
+        Value::Object(_) => date_json(value, now).unwrap_or_default(),
         _ => String::new(),
     };
     match value {
         Value::Object(object) => match object.get("error").and_then(Value::as_str) {
             Some(message) => CellDisplay::Error(message.to_owned()),
-            None => text(date_json(value).unwrap_or_default()),
+            None => text(date_json(value, now).unwrap_or_default()),
         },
         Value::Bool(flag) => CellDisplay::Checkbox(*flag),
         Value::Number(_) => CellDisplay::Number(item(value)),
@@ -369,25 +432,20 @@ fn computed(
 }
 
 /// A formula's date result in the default date format.
-fn date_json(value: &Value) -> Option<String> {
+fn date_json(value: &Value, now: &Zoned) -> Option<String> {
     let start = value.get("start")?.as_str()?;
     Some(stored_date_text(
         start,
         value.get("end").and_then(Value::as_str),
+        now,
     ))
 }
 
-/// Today in UTC, for relative dates.
-fn today() -> jiff::civil::Date {
-    jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .date()
-}
-
 /// A date value in its property's format: `Nov 9, 2026`, `2026-11-09` or `Today`, with
-/// `14:00` or `2:00 PM` for a time; a range joins both ends with an arrow.
-fn date_text(date: &DateValue, config: &DateConfig, today: jiff::civil::Date) -> String {
-    let shown = |point: &DatePoint| point_text(point, config, today);
+/// `14:00` or `2:00 PM` for a time; a range joins both ends with an arrow. `now` is the
+/// reader's: their zone and today.
+fn date_text(date: &DateValue, config: &DateConfig, now: &Zoned) -> String {
+    let shown = |point: &DatePoint| point_text(point, config, now);
     match &date.end {
         Some(end) => format!("{} → {}", shown(&date.start), shown(end)),
         None => shown(&date.start),
@@ -398,23 +456,25 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-fn point_text(point: &DatePoint, config: &DateConfig, today: jiff::civil::Date) -> String {
-    let iso = point.as_str();
-    let (day, time) = match iso.split_once('T') {
-        Some((day, time)) => (day, Some(&time[..5.min(time.len())])),
-        None => (iso, None),
+fn point_text(point: &DatePoint, config: &DateConfig, now: &Zoned) -> String {
+    let read = match point {
+        DatePoint::Day(day) => day.parse().ok().map(|date| (date, None)),
+        DatePoint::Moment(at) => at.parse::<Timestamp>().ok().map(|at| {
+            let at = at.to_zoned(now.time_zone().clone());
+            (at.date(), Some(at.strftime("%H:%M").to_string()))
+        }),
     };
-    let Ok(date) = day.parse::<jiff::civil::Date>() else {
-        return moment(iso);
+    let Some((date, time)): Option<(jiff::civil::Date, _)> = read else {
+        return moment(point.as_str());
     };
     let short = || {
         let month = MONTHS[usize::try_from(date.month() - 1).unwrap_or_default()];
         format!("{month} {}, {}", date.day(), date.year())
     };
     let day_text = match config.date_format {
-        DateFormat::Iso => day.to_owned(),
+        DateFormat::Iso => date.to_string(),
         DateFormat::Short => short(),
-        DateFormat::Relative => match (date - today).get_days() {
+        DateFormat::Relative => match (date - now.date()).get_days() {
             0 => "Today".to_owned(),
             1 => "Tomorrow".to_owned(),
             -1 => "Yesterday".to_owned(),
@@ -425,9 +485,9 @@ fn point_text(point: &DatePoint, config: &DateConfig, today: jiff::civil::Date) 
         return day_text;
     };
     let time_text = match config.time_format {
-        TimeFormat::TwentyFourHour => time.to_owned(),
+        TimeFormat::TwentyFourHour => time,
         TimeFormat::TwelveHour => {
-            let (hour, minute) = time.split_once(':').unwrap_or((time, "00"));
+            let (hour, minute) = time.split_once(':').unwrap_or((&time, "00"));
             let hour: u8 = hour.parse().unwrap_or_default();
             let half = if hour < 12 { "AM" } else { "PM" };
             let hour = match hour % 12 {
@@ -442,24 +502,25 @@ fn point_text(point: &DatePoint, config: &DateConfig, today: jiff::civil::Date) 
 
 /// A stored moment (`2026-10-27T07:33:00Z`) in a date and time format, as a date property's
 /// value with a time shows: created and edited times read like the dates beside them.
-pub(crate) fn time_text(iso: &str, config: &DateConfig) -> String {
+pub(crate) fn time_text(iso: &str, config: &DateConfig, now: &Zoned) -> String {
     match DatePoint::parse(iso) {
-        Some(point) => point_text(&point, config, today()),
+        Some(point) => point_text(&point, config, now),
         None => moment(iso),
     }
 }
 
 /// A date or range as stored (`start`, `end`) in the default date format, for values with no
 /// date settings of their own (a rollup's).
-pub(crate) fn stored_date_text(start: &str, end: Option<&str>) -> String {
+pub(crate) fn stored_date_text(start: &str, end: Option<&str>, now: &Zoned) -> String {
     let text = end.map_or_else(|| start.to_owned(), |end| format!("{start}/{end}"));
     DateValue::from_text(&text).map_or_else(
         || moment(start),
-        |value| date_text(&value, &DateConfig::default(), today()),
+        |value| date_text(&value, &DateConfig::default(), now),
     )
 }
 
-/// `2026-11-09` as it is, `2026-11-09T14:00:00Z` as `2026-11-09 14:00` (UTC).
+/// Text that is not a date or a time, as near to one as it reads: `2026-11-09T14:00` as
+/// `2026-11-09 14:00`.
 fn moment(iso: &str) -> String {
     match iso.split_once('T') {
         Some((day, time)) => format!("{day} {}", &time[..5.min(time.len())]),
@@ -473,7 +534,7 @@ mod tests {
 
     #[test]
     fn dates_follow_their_format() {
-        let today: jiff::civil::Date = "2026-11-13".parse().unwrap();
+        let now: Zoned = "2026-11-13T12:00:00[UTC]".parse().unwrap();
         let config = |date_format, time_format| DateConfig {
             date_format,
             time_format,
@@ -482,38 +543,123 @@ mod tests {
         let short = config(DateFormat::Short, TimeFormat::TwentyFourHour);
         let iso = config(DateFormat::Iso, TimeFormat::TwelveHour);
         let relative = config(DateFormat::Relative, TimeFormat::TwentyFourHour);
+        assert_eq!(date_text(&value("2026-11-09"), &short, &now), "Nov 9, 2026");
         assert_eq!(
-            date_text(&value("2026-11-09"), &short, today),
-            "Nov 9, 2026"
-        );
-        assert_eq!(
-            date_text(&value("2026-11-09T14:05:00Z"), &short, today),
+            date_text(&value("2026-11-09T14:05:00Z"), &short, &now),
             "Nov 9, 2026 14:05"
         );
         assert_eq!(
-            date_text(&value("2026-11-09T14:05:00Z"), &iso, today),
+            date_text(&value("2026-11-09T14:05:00Z"), &iso, &now),
             "2026-11-09 2:05 PM"
         );
         assert_eq!(
-            date_text(&value("2026-11-09T00:30:00Z"), &iso, today),
+            date_text(&value("2026-11-09T00:30:00Z"), &iso, &now),
             "2026-11-09 12:30 AM"
         );
-        assert_eq!(date_text(&value("2026-11-13"), &relative, today), "Today");
+        assert_eq!(date_text(&value("2026-11-13"), &relative, &now), "Today");
+        assert_eq!(date_text(&value("2026-11-14"), &relative, &now), "Tomorrow");
         assert_eq!(
-            date_text(&value("2026-11-14"), &relative, today),
-            "Tomorrow"
-        );
-        assert_eq!(
-            date_text(&value("2026-11-12"), &relative, today),
+            date_text(&value("2026-11-12"), &relative, &now),
             "Yesterday"
         );
         assert_eq!(
-            date_text(&value("2026-12-01"), &relative, today),
+            date_text(&value("2026-12-01"), &relative, &now),
             "Dec 1, 2026"
         );
         assert_eq!(
-            date_text(&value("2026-11-09/2026-11-12"), &short, today),
+            date_text(&value("2026-11-09/2026-11-12"), &short, &now),
             "Nov 9, 2026 → Nov 12, 2026"
+        );
+    }
+
+    /// The day a cell shows is the day it filters by: both are the reader's.
+    #[test]
+    fn times_show_in_the_readers_zone_as_they_filter() {
+        use crate::{
+            FilterGroup, FilterNode, FilterOperator, FilterRule, QueryContext, query_rows,
+        };
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let now: Timestamp = "2026-12-22T09:00:00Z".parse().unwrap();
+        let property = |kind| Property {
+            id: Id::now_v7(),
+            name: "When".to_owned(),
+            kind,
+            position: 0,
+        };
+        let created = property(PropertyKind::CreatedTime(DateConfig::default()));
+        let due = property(PropertyKind::Date(DateConfig::default()));
+        // 00:30 on Dec 22 in Berlin.
+        let late: Timestamp = "2026-12-21T23:30:00Z".parse().unwrap();
+        let at = crate::TimestampMillis::from_millis(late.as_millisecond());
+        let row = DatabaseRow {
+            id: Id::now_v7(),
+            title: String::new(),
+            icon: None,
+            position: 0,
+            version: 0,
+            created_at: at,
+            created_by: Id::nil(),
+            updated_at: at,
+            updated_by: Id::nil(),
+            has_content: false,
+            values: [(
+                due.id.to_string(),
+                serde_json::json!({ "start": "2026-12-21T23:30:00Z" }),
+            )]
+            .into(),
+            hidden_links: BTreeMap::new(),
+            preview: None,
+        };
+        let shown = |property: &Property, zone: &TimeZone| {
+            cell_display_in(
+                property,
+                &row,
+                &HashMap::new(),
+                &BTreeMap::new(),
+                &HashMap::new(),
+                zone,
+            )
+        };
+        let properties = [created, due];
+        for property in &properties {
+            for (zone, day, text) in [
+                (&berlin, "2026-12-22", "Dec 22, 2026 00:30"),
+                (&TimeZone::UTC, "2026-12-21", "Dec 21, 2026 23:30"),
+            ] {
+                assert_eq!(shown(property, zone), CellDisplay::Date(text.to_owned()));
+                let filter = FilterGroup {
+                    children: vec![FilterNode::Rule(FilterRule {
+                        property_id: property.id,
+                        operator: FilterOperator::Is,
+                        value: day.into(),
+                    })],
+                    ..FilterGroup::default()
+                };
+                let ctx = QueryContext {
+                    user_id: Id::nil(),
+                    now,
+                    time_zone: zone.clone(),
+                    members: HashMap::new(),
+                    related: HashMap::new(),
+                };
+                let found = query_rows(vec![row.clone()], &properties, &filter, &[], &ctx);
+                assert_eq!(found.len(), 1, "{text}");
+            }
+        }
+        // "Today" is the reader's day, a day without a time is the same everywhere, and a
+        // rollup's or formula's dates follow too.
+        let relative = DateConfig {
+            date_format: DateFormat::Relative,
+            time_format: TimeFormat::TwentyFourHour,
+        };
+        let now = now.to_zoned(berlin);
+        let text =
+            |stored: &str| date_text(&DateValue::from_text(stored).unwrap(), &relative, &now);
+        assert_eq!(text("2026-12-21T23:30:00Z"), "Today 00:30");
+        assert_eq!(text("2026-12-21"), "Yesterday");
+        assert_eq!(
+            stored_date_text("2026-12-21T23:30:00Z", None, &now),
+            "Dec 22, 2026 00:30"
         );
     }
 

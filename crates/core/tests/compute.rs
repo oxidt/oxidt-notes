@@ -212,6 +212,7 @@ fn scale_view_read() {
         row_ids: None,
         limit: 50,
         cursor: None,
+        search: None,
     };
     for count in [1_000, 5_000] {
         let orders: Vec<_> = (0..count)

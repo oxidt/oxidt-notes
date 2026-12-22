@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use oxidt_notes_core::{
     CellDisplay, DatabaseRow, Id, NumberFormats, Property, PropertyKind, RelatedPage,
-    UnreadableProperty, cell_display, raw_text, value_display, value_from_form, value_tag,
+    UnreadableProperty, cell_display_in, raw_text, value_display_in, value_from_form, value_tag,
 };
 use topcoat::{
     Result,
@@ -32,7 +32,7 @@ use super::db_cell::{db_cell, display_text};
 use super::db_field::{db_field, field_name, has_field};
 use super::db_grid::{current_choices, grid_cell};
 use super::db_types::type_icon;
-use super::notes_text::{t, t_core};
+use super::notes_text::{t, t_core, time_zone};
 
 /// More properties than this, and the empty ones past the first few collapse.
 const MANY_PROPERTIES: usize = 8;
@@ -72,12 +72,13 @@ pub async fn row_property(
                     base: base,
                     property: property,
                     row: row,
-                    display: cell_display(
+                    display: cell_display_in(
                         property,
                         row,
                         &people,
                         related_pages,
                         number_formats,
+                        &time_zone(cx),
                     ),
                     row_href: None,
                     related_pages: related_pages,
@@ -198,7 +199,15 @@ pub async fn db_row(
     let no_people = HashMap::new();
     // Filled as a reader sees it: an unticked box or a status's first option is a value.
     let filled = |property: &Property| {
-        cell_display(property, row, &no_people, related_pages, number_formats).shows_value()
+        cell_display_in(
+            property,
+            row,
+            &no_people,
+            related_pages,
+            number_formats,
+            &time_zone(cx),
+        )
+        .shows_value()
     };
     let (mut shown, mut more): (Vec<&Property>, Vec<&Property>) = (Vec::new(), Vec::new());
     for (at, property) in listed.iter().enumerate() {
@@ -223,7 +232,11 @@ pub async fn db_row(
         Some(if property.kind == PropertyKind::Title {
             row.title.clone()
         } else {
-            match value_display(property, row.values.get(&property.id.to_string())) {
+            match value_display_in(
+                property,
+                row.values.get(&property.id.to_string()),
+                &time_zone(cx),
+            ) {
                 CellDisplay::Empty => "empty".to_owned(),
                 shown => display_text(cx, &shown),
             }
@@ -266,7 +279,14 @@ pub async fn db_row(
         .iter()
         .filter(|property| !has_field(&property.kind) && !options.contains_key(&property.id))
         .map(|property| {
-            let display = cell_display(property, row, &people, related_pages, number_formats);
+            let display = cell_display_in(
+                property,
+                row,
+                &people,
+                related_pages,
+                number_formats,
+                &time_zone(cx),
+            );
             (property.id, display)
         })
         .collect();

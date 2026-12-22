@@ -69,8 +69,8 @@ pub use calendar::CalendarMode;
 pub use computed::{ComputeInput, RelatedPage, compute, is_computed};
 pub use contact::{MAX_EMAIL_CHARS, MAX_PHONE_CHARS};
 pub use display::{
-    CellDisplay, NumberFormats, RAW_CHARS, Tag, cell_display, number_config, raw_text, search_rows,
-    value_display,
+    CellDisplay, NumberFormats, RAW_CHARS, RowSearch, Tag, cell_display, cell_display_in,
+    number_config, raw_text, search_rows, value_display, value_display_in,
 };
 pub use export::{ExportRow, cell_text, is_number, view_properties};
 pub use files::{FileCopies, FileRef, MAX_FILES};
@@ -80,6 +80,8 @@ pub use form::{
 pub use forms::{FormAccess, FormConfig, FormQuestion};
 pub use formula::{FormulaConfig, FormulaPreview, FormulaProblem, FormulaSample, Member};
 pub use gallery::{CardPreview, CardSize, RowPreview};
+/// The zone [`QueryContext`] and [`cell_display_in`] take.
+pub use jiff::tz::TimeZone;
 pub use model::{
     DateConfig, DateFormat, NumberConfig, NumberFormat, OptionColor, PropertyKind, PropertyType,
     SelectOption, StatusGroup, StatusOption, TimeFormat,

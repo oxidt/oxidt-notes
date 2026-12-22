@@ -97,12 +97,15 @@ fn search_uses_the_displayed_decimal_separator() {
     let points = f.properties.iter().find(|p| p.name == "Points").unwrap();
     crate::search_rows(
         &mut f.rows,
-        "7,5",
-        &[points],
-        &HashMap::new(),
-        &BTreeMap::new(),
-        &HashMap::new(),
-        &|key| key.replace("1,234.5", "1.234,5"),
+        crate::RowSearch {
+            text: "7,5",
+            columns: &[points],
+            people: &HashMap::new(),
+            related_pages: &BTreeMap::new(),
+            number_formats: &HashMap::new(),
+            time_zone: &crate::TimeZone::UTC,
+            tr: &|key| key.replace("1,234.5", "1.234,5"),
+        },
     );
     assert_eq!(f.rows.len(), 1);
     assert_eq!(f.rows[0].title, "Review PR");
@@ -111,7 +114,7 @@ fn search_uses_the_displayed_decimal_separator() {
 /// German sets `%` and `€` apart with a no-break space, which nobody types.
 #[test]
 fn search_finds_numbers_with_or_without_their_spaces() {
-    use crate::{NumberConfig, NumberFormat, PropertyKind, search_rows};
+    use crate::{NumberConfig, NumberFormat, PropertyKind, RowSearch, TimeZone, search_rows};
     let f = load("search");
     let points = f.properties.iter().find(|p| p.name == "Points").unwrap();
     let german = |key: &str| match key {
@@ -126,12 +129,15 @@ fn search_finds_numbers_with_or_without_their_spaces() {
         let mut rows = f.rows.clone();
         search_rows(
             &mut rows,
-            search,
-            &[&points],
-            &HashMap::new(),
-            &BTreeMap::new(),
-            &HashMap::new(),
-            &german,
+            RowSearch {
+                text: search,
+                columns: &[&points],
+                people: &HashMap::new(),
+                related_pages: &BTreeMap::new(),
+                number_formats: &HashMap::new(),
+                time_zone: &TimeZone::UTC,
+                tr: &german,
+            },
         );
         rows.into_iter().map(|row| row.title).collect::<Vec<_>>()
     };
@@ -269,6 +275,7 @@ fn paged_sorts_return_every_row_in_fixture_order() {
                     row_ids: None,
                     limit: 1,
                     cursor: cursor.as_deref(),
+                    search: None,
                 },
             )
             .unwrap();
@@ -279,6 +286,83 @@ fn paged_sorts_return_every_row_in_fixture_order() {
             assert_eq!(cursor.is_some(), index + 1 < expected.len());
         }
     }
+}
+
+/// Pages of a search count and hold only its matches, and a cursor of another search, or of
+/// the same text over other columns, is refused.
+#[test]
+fn a_page_searches_and_its_cursor_belongs_to_the_search() {
+    use crate::{PageRequest, RowSearch, query_page, query_rows, search_rows};
+    let f = load("search");
+    let column = |name: &str| f.properties.iter().find(|p| p.name == name).unwrap();
+    let (title, notes) = (column("Name"), column("Notes"));
+    let (one, two) = ([title], [title, notes]);
+    let (people, related, formats) = Default::default();
+    let search = |text, columns| RowSearch {
+        text,
+        columns,
+        people: &people,
+        related_pages: &related,
+        number_formats: &formats,
+        time_zone: &f.ctx.time_zone,
+        tr: &str::to_owned,
+    };
+    let everything = FilterGroup::default();
+    let sorts = [ViewSort {
+        property_id: title.id,
+        direction: crate::SortDirection::Desc,
+    }];
+    let page = |search, cursor: Option<&str>| {
+        query_page(
+            f.rows.clone(),
+            &f.properties,
+            &everything,
+            &sorts,
+            &f.ctx,
+            PageRequest {
+                database_id: Id::nil(),
+                row_ids: None,
+                limit: 1,
+                cursor,
+                search,
+            },
+        )
+    };
+    let mut expected = query_rows(f.rows.clone(), &f.properties, &everything, &sorts, &f.ctx);
+    let all = expected.len();
+    search_rows(&mut expected, search("e", &one));
+    assert!(
+        expected.len() > 1 && expected.len() < all,
+        "a search that narrows"
+    );
+
+    let first = page(Some(search("e", &one)), None).unwrap();
+    let cursor = first.next_cursor.as_deref();
+    assert!(cursor.is_some());
+    let mut found = Vec::new();
+    let mut next = Some(first);
+    while let Some(read) = next {
+        assert_eq!(read.count, expected.len());
+        found.extend(read.rows.iter().map(|row| row.id));
+        next = read
+            .next_cursor
+            .map(|cursor| page(Some(search("e", &one)), Some(&cursor)).unwrap());
+    }
+    assert_eq!(found, expected.iter().map(|r| r.id).collect::<Vec<_>>());
+
+    let first = page(Some(search("e", &one)), None).unwrap().next_cursor;
+    let cursor = first.as_deref();
+    assert!(
+        page(Some(search(" E ", &one)), cursor).is_ok(),
+        "the same search"
+    );
+    assert!(page(Some(search("i", &one)), cursor).is_err());
+    assert!(page(Some(search("e", &two)), cursor).is_err());
+    assert!(page(None, cursor).is_err());
+    // A blank search is none.
+    let first = page(None, None).unwrap();
+    assert_eq!(first.count, all);
+    assert!(page(Some(search("  ", &one)), first.next_cursor.as_deref()).is_ok());
 }
 
 #[test]
@@ -420,7 +504,7 @@ fn board_columns_keep_their_order_and_membership() {
 /// Exercise the text a host can search using just the visible columns and resolved cells.
 #[test]
 fn search_uses_visible_cell_text() {
-    use crate::{DatabaseView, Member, RelatedPage, search_rows, view_properties};
+    use crate::{DatabaseView, Member, RelatedPage, RowSearch, search_rows, view_properties};
     let f = load("search");
     let people = f
         .ctx
@@ -472,12 +556,15 @@ fn search_uses_visible_cell_text() {
         let mut rows = f.rows.clone();
         search_rows(
             &mut rows,
-            case["search"].as_str().unwrap(),
-            &columns,
-            &people,
-            &related,
-            &HashMap::new(),
-            &str::to_owned,
+            RowSearch {
+                text: case["search"].as_str().unwrap(),
+                columns: &columns,
+                people: &people,
+                related_pages: &related,
+                number_formats: &HashMap::new(),
+                time_zone: &f.ctx.time_zone,
+                tr: &str::to_owned,
+            },
         );
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(

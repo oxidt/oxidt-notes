@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use oxidt_notes_core::{
     CellDisplay, DatabaseRow, DatabaseView, Id, Member, NumberFormats, Property, PropertyKind,
-    PropertyType, RelatedPage, cell_display, view_properties,
+    PropertyType, RelatedPage, cell_display_in, view_properties,
 };
 use topcoat::{
     Result,
@@ -14,7 +14,7 @@ use topcoat::{
 static NO_FORMATS: std::sync::LazyLock<NumberFormats> =
     std::sync::LazyLock::new(NumberFormats::new);
 use super::db_cell::db_cell;
-use super::notes_text::t;
+use super::notes_text::{t, time_zone};
 
 /// A database as a read-only table: the view's visible columns in order, one row each.
 ///
@@ -71,12 +71,13 @@ pub async fn db_table(
                 for row in rows {
                     <tr>
                         for property in &columns {
-                            let display = cell_display(
+                            let display = cell_display_in(
                                 property,
                                 row,
                                 people,
                                 related_pages,
                                 formats,
+                                &time_zone(cx),
                             );
                             <td class=(class!(wrap, numeric(&property.kind)))>
                                 if property.kind != PropertyKind::Title {

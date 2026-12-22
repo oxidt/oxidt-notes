@@ -295,7 +295,7 @@ pub(crate) fn valid_filter_date(text: &str) -> bool {
     RELATIVE_DATES.contains(&text) || DatePoint::parse(text).is_some()
 }
 
-/// A rule's value fits its kind; `null` always does (a half-made rule matches every row).
+/// A rule's value fits its kind; `null` always does (a half-made rule asks nothing).
 fn rule_value_fits(kind: FilterValueKind, value: &Value) -> bool {
     if value.is_null() {
         return true;
@@ -422,14 +422,14 @@ pub struct ViewSort {
 pub struct FilterRule {
     pub property_id: Id,
     pub operator: FilterOperator,
-    /// Depends on the property type and operator; `null` matches every row.
+    /// Depends on the property type and operator; `null` asks nothing: the rule does not count.
     #[serde(default)]
     pub value: Value,
 }
 
 /// An AND/OR group of rules and groups, as task filters. The root group is level 1;
 /// groups nest 3 levels, hold at most 10 children, and a filter has at most 20 rules. An empty
-/// group matches every row.
+/// group, or one whose rules all lack a value, does not count.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FilterGroup {

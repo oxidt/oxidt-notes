@@ -1191,7 +1191,7 @@
       ]
     },
     {
-      "name": "a valueless rule makes an or group match every row",
+      "name": "an or group ignores a valueless rule",
       "filter": {
         "op": "or",
         "children": [
@@ -1201,9 +1201,95 @@
             "value": ""
           },
           {
+            "property_id": "00000000-0000-7000-8000-000000000204",
+            "operator": "is",
+            "value": [
+              "o_high"
+            ]
+          }
+        ]
+      },
+      "expected_ids": [
+        "00000000-0000-7000-8000-000000000101"
+      ]
+    },
+    {
+      "name": "an or group ignores a rule on an unknown property",
+      "filter": {
+        "op": "or",
+        "children": [
+          {
+            "property_id": "00000000-0000-7000-8000-000000000299",
+            "operator": "is_empty"
+          },
+          {
+            "property_id": "00000000-0000-7000-8000-000000000204",
+            "operator": "is",
+            "value": [
+              "o_high"
+            ]
+          }
+        ]
+      },
+      "expected_ids": [
+        "00000000-0000-7000-8000-000000000101"
+      ]
+    },
+    {
+      "name": "an or group ignores an empty nested group",
+      "filter": {
+        "op": "or",
+        "children": [
+          {
+            "op": "and",
+            "children": []
+          },
+          {
+            "property_id": "00000000-0000-7000-8000-000000000204",
+            "operator": "is",
+            "value": [
+              "o_high"
+            ]
+          }
+        ]
+      },
+      "expected_ids": [
+        "00000000-0000-7000-8000-000000000101"
+      ]
+    },
+    {
+      "name": "an or group ignores a nested group of valueless rules",
+      "filter": {
+        "op": "or",
+        "children": [
+          {
+            "op": "and",
+            "children": [
+              {
+                "property_id": "00000000-0000-7000-8000-000000000202",
+                "operator": "contains",
+                "value": ""
+              }
+            ]
+          },
+          {
             "property_id": "00000000-0000-7000-8000-000000000203",
             "operator": ">",
             "value": 100
+          }
+        ]
+      },
+      "expected_ids": []
+    },
+    {
+      "name": "an or group of valueless rules matches every row",
+      "filter": {
+        "op": "or",
+        "children": [
+          {
+            "property_id": "00000000-0000-7000-8000-000000000202",
+            "operator": "contains",
+            "value": ""
           }
         ]
       },

@@ -62,13 +62,14 @@ pub fn display_text(cx: &Cx, display: &CellDisplay) -> String {
 
 /// One database cell, read-only.
 ///
-/// Get `display` from `oxidt_notes_core::cell_display`, which resolves option names and
+/// Get `display` from `oxidt_notes_core::cell_display_in`, which resolves option names and
 /// colours, member names, related row titles and number formats. An empty cell renders
 /// nothing. A stored value that does not fit its property shows a warning marker with the raw
 /// text as its tooltip; the row's form shows it in full (`db_field`).
 ///
 /// ```ignore
-/// let display = cell_display(property, row, &people, &related_pages, &number_formats);
+/// let zone = time_zone(cx);
+/// let display = cell_display_in(property, row, &people, &related_pages, &number_formats, &zone);
 /// view! { <td>db_cell(display: &display)</td> }
 /// ```
 #[component]

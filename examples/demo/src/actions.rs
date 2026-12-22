@@ -26,7 +26,7 @@ use topcoat::{
 };
 
 use crate::components::db_field::{field_name, has_field};
-use crate::components::notes_text::{number_style, t};
+use crate::components::notes_text::{number_style, t, time_zone};
 use crate::edits::{self, Edited};
 use crate::links::{self, Outcome};
 use crate::{pool, store};
@@ -573,6 +573,7 @@ pub async fn set_cell(cx: &Cx, Form(fields): Fields) -> Result<Response> {
                     now.as_ref(),
                     value.as_ref(),
                     &number_style(cx),
+                    &time_zone(cx),
                 )
             })
         }

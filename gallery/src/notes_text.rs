@@ -64,3 +64,11 @@ pub fn number_style(cx: &Cx) -> oxidt_notes_core::numbers::NumberStyle {
 pub fn t_number(cx: &Cx, english: &str) -> String {
     oxidt_notes_core::numbers::localize(english, &number_style(cx))
 }
+
+/// The zone this request's reader is in: cells show their times there, and "Today" is the day
+/// there. As installed it is UTC. Return your reader's zone here, the one you give
+/// `QueryContext`, so a cell shows the day it filters by.
+pub fn time_zone(cx: &Cx) -> oxidt_notes_core::TimeZone {
+    let _ = cx;
+    oxidt_notes_core::TimeZone::UTC
+}

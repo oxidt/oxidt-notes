@@ -515,6 +515,7 @@ fn row_pages_resume_after_the_last_sort_key_even_when_the_row_is_gone() {
         row_ids: None,
         limit: 2,
         cursor: None,
+        search: None,
     };
     let filter = Default::default();
     let page =

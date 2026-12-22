@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use oxidt_notes_core::{
     CellDisplay, DatabaseRow, DatabaseView, Id, Member, NumberFormats, Property, PropertyKind,
-    RelatedPage, cell_display, view_properties,
+    RelatedPage, cell_display_in, view_properties,
 };
 use topcoat::{
     Result,
@@ -15,7 +15,7 @@ use topcoat::{
 static NO_FORMATS: std::sync::LazyLock<NumberFormats> =
     std::sync::LazyLock::new(NumberFormats::new);
 use super::db_cell::db_cell;
-use super::notes_text::t;
+use super::notes_text::{t, time_zone};
 
 /// A line: its link, its title, and the shown values with their property names.
 type Line = (String, String, Vec<(String, CellDisplay)>);
@@ -51,7 +51,7 @@ pub async fn db_list(
                 .map(|p| {
                     (
                         p.name.clone(),
-                        cell_display(p, row, people, related_pages, formats),
+                        cell_display_in(p, row, people, related_pages, formats, &time_zone(cx)),
                     )
                 })
                 .filter(|(_, display)| *display != CellDisplay::Empty)

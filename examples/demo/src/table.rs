@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use oxidt_notes_core::{
-    Id, NumberFormats, PropertyKind, PropertyType, QueryContext, ViewType, board,
+    Id, NumberFormats, PropertyKind, PropertyType, QueryContext, RowSearch, ViewType, board,
     edit::{self, Usage},
     formula, page_links, query_rows, relations, rollups, search_rows,
     tree::{self, NodeKind},
@@ -29,7 +29,7 @@ use crate::components::db_property_edit::{EditContext, db_property_edit, type_ch
 use crate::components::db_row::db_row;
 use crate::components::db_toolbar::db_toolbar;
 use crate::components::db_webmcp::db_webmcp;
-use crate::components::notes_text::t;
+use crate::components::notes_text::{t, time_zone};
 use crate::components::page_header::page_header;
 use crate::{document, edits, pool, read, store};
 
@@ -181,7 +181,7 @@ pub async fn database_page(cx: &Cx) -> Result<impl View> {
     let ctx = QueryContext {
         user_id: Id::nil(),
         now: jiff::Timestamp::now(),
-        time_zone: jiff::tz::TimeZone::UTC,
+        time_zone: time_zone(cx),
         members: HashMap::new(),
         // Relations filter by the titles of their linked rows.
         related: related_pages
@@ -205,12 +205,15 @@ pub async fn database_page(cx: &Cx) -> Result<impl View> {
     } else {
         search_rows(
             &mut rows,
-            search,
-            &view_properties(&properties, &view),
-            &people,
-            &related_pages,
-            &number_formats,
-            &|key| t(cx, key),
+            RowSearch {
+                text: search,
+                columns: &view_properties(&properties, &view),
+                people: &people,
+                related_pages: &related_pages,
+                number_formats: &number_formats,
+                time_zone: &ctx.time_zone,
+                tr: &|key| t(cx, key),
+            },
         );
         let encoded: String = url::form_urlencoded::byte_serialize(search.as_bytes()).collect();
         format!("?search={encoded}&view=")
