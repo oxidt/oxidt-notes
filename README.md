@@ -25,6 +25,7 @@ validate and compute.
 | Convert values on a type change | `convert` |
 | Validate or repair a view against the properties | `ViewConfig::validate`, `ViewConfig::repair` |
 | Filter and sort rows | `query_rows` |
+| Search the displayed values of visible properties | `search_rows` with `view_properties` |
 | Read a page of matching rows in the same order | `query_page`, `PageRequest`, `RowPage` |
 | Fill rollup and formula cells after a read | `compute` |
 | Check a formula while the user types | `formula::preview`, `formula::checked` |
@@ -119,7 +120,7 @@ topcoat ui add db_toolbar db_grid db_board db_list db_script --registry oxidt-no
 | `db_field` | The form input of one property, for a row form or a cell editor; a relation is a list of the target's rows to tick |
 | `db_grid` | A Notion-style editable table (its cell editor, `grid_cell`, also shows a row opened as a page with `page: true`: each property's value as its cell shows it, a quiet "Empty", edited in place; the demo puts the empty ones past the first five behind "N more properties" when there are more than eight): type icons in the headers; a header menu (rename as you type, sort, filter by it, edit the property in place, hide in this view, delete with a confirmation naming the rows and what reads it); a "+" header to add a property; cell editors that open over the cell, as wide as their content; relation cells as chips with a picker; a row "Open" link on hover; a "New row" line; the first column stays pinned when the table scrolls sideways (at most 40 % of the width on phones); with the script, the right edge of a header resizes its column, dragged or with Left and Right |
 | `db_add_property` | The "+" add-property menu: name, the types with icons, and the inputs the chosen type needs (a relation's database, "link one row at most" and "also show on the other database"; a rollup's relation, property and function, each narrowing the next (`rollup_fields`); a formula's live result type or error); a find-a-type box for a script to switch on |
-| `db_toolbar` | The bar above a view: the view tabs (`db_views`), Filter and Sort for the current view (Sort adds, reorders and removes several sorts), a "…" menu for the app's own actions, "New", and the active rules as chips that reopen their rule filled in, or remove it (only when there are any); on phones the tabs get a row of their own that scrolls sideways, with actions below and icon-only Filter and Sort buttons on the narrowest screens |
+| `db_toolbar` | The bar above a view: the view tabs (`db_views`), optional row search, Filter and Sort for the current view (Sort adds, reorders and removes several sorts), a "…" menu for the app's own actions, "New", and the active rules as chips that reopen their rule filled in, or remove it (only when there are any); on phones the tabs get a row of their own that scrolls sideways, with actions below and icon-only Filter and Sort buttons on the narrowest screens |
 | `db_views` | The view tabs: one per view with its type icon, the current one's "…" menu (rename, Properties, Group by, Duplicate, Delete), and "+" with the add-view grid (types not built yet show "Soon") |
 | `db_properties` | The Properties picker: which properties a view shows (table columns, card properties); each property's "…" (on hover or focus) links to its editor and deletes it after a confirmation that names what goes |
 | `db_property_edit` | A property's editor, for a column menu pane or a dialog: its name; only its type's settings (a number's format, currency, unit and decimals; options renamed, recoloured, added, moved, regrouped or deleted with the rows they clear counted; a date's formats; a formula, refused with its message when it does not check; a relation's limit and other side; a rollup's calculation); "Change type" to review a dry run; "Delete property" with what it touches |
@@ -146,6 +147,22 @@ with the core crate and redirects back. Secondary actions sit behind "…" menus
 or show on hover and focus, and are always shown on touch screens. A read is:
 load properties and rows, `compute`, `query_rows` with the view's filter and
 sorts, then `db_grid` (or `db_table` for read-only).
+
+Pass `search: Some(search)` to `db_toolbar` to enable row search. Read `search`
+from the URL (default `""`). After `query_rows` and before paging or grouping,
+narrow the rows in place with the same translations as the cells.
+
+```rust,ignore
+search_rows(&mut rows, search, &view_properties(&properties, &view),
+            &people, &related_pages, &number_formats, &|key| t(cx, key));
+```
+
+Search matches a case-insensitive substring in any single visible cell. It
+uses option names, linked titles, localized numbers and dates, and `true`
+or `false` for checkboxes. Blank searches keep all rows. The query stays
+in the URL, separate from saved filters and sorts. Without script the form
+submits a GET to `{base}?view=…&search=…`. With `db_script` the view updates
+as you type. The demo's `data-clear-search` link clears only the search.
 
 ### Translation
 
@@ -208,7 +225,7 @@ and shows the find-as-you-type boxes.
 
 What the app provides:
 
-- **The page.** Put the current view (grid, board or list) in an element
+- **The page.** Put the current view (grid, board, list or chart) in an element
   with `data-view-body`. After a change the script fetches the page's own URL
   and swaps `[data-view-bar]` (rendered by `db_toolbar`) and `[data-view-body]`
   for what the server renders now, so a filter, a sort or the toolbar's rules
@@ -217,7 +234,8 @@ What the app provides:
   `oxidt-notes-status` event on `document` (cancelable), detail
   `{state, message, inline, retry, undo}`: `saving`; `saved` (only once no
   write is running or waiting; `message` when there is more to say);
-  `refused` (`message`; `inline` when it already shows at the field);
+  `refused` (`message`, also for a picker's failed search; `inline` when it
+  already shows at the field);
   `conflict` (changed underneath; the choice shows at the field); `failed`
   (`retry()` sends it again); `notice` (the page opened with `?notice=`, such
   as a move to the trash, sent after the page's scripts have loaded; `undo` is
@@ -423,8 +441,7 @@ Enable the features shown above and render icons with `icon(data: oxidt_icons::T
 Apps that render charts can pass `charts: true` to `db_toolbar` or `db_views`
 to enable Chart in the add-view menu. The demo uses GenUI for rendering.
 There is no gallery, calendar, timeline or form view yet, no
-sub-groups on a board, no reordering of tabs, columns or cards, and no
-search.
+sub-groups on a board and no reordering of tabs, columns or cards.
 
 ## Agent access
 
@@ -643,8 +660,8 @@ add a git-ignored `examples/demo/.cargo/config.toml` with a `[patch]` for
 
 It covers text, number, select, multi-select, status, date, checkbox, URL,
 email, phone, formula, relation and rollup properties, table, board, list and chart
-views, and pages that nest with databases. It has no accounts or
-search, and no tables inside a page body.
+views, row search, and pages that nest with databases. It has no accounts,
+workspace-wide search or tables inside a page body.
 Migration `0002_pages.sql` adds pages and puts existing databases at the top
 level. Migration `0003_views.sql` moves each database's one view into a
 `views` table as its first "Table" view and drops `databases.view`; a

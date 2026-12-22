@@ -10,6 +10,7 @@
   "Cancel": "Abbrechen",
   "Chart type": "Diagrammtyp",
   "Close the sidebar": "Seitenleiste schließen",
+  "Clear search": "Suche löschen",
   "Deleted for good.": "Endgültig gelöscht.",
   "Home": "Startseite",
   "Inside this page": "In dieser Seite",
@@ -41,6 +42,7 @@
   "New page": "Neue Seite",
   "Nothing here yet. Start with a page or a database.": "Hier ist noch nichts. Fang mit einer Seite oder einer Datenbank an.",
   "Nothing was saved; save again to use yours.": "Nichts gespeichert. Speichere erneut, um deine Fassung zu übernehmen.",
+  "No matching rows": "Keine passenden Zeilen",
   "Open the sidebar": "Seitenleiste öffnen",
   "Page text": "Text der Seite",
   "Path": "Pfad",
@@ -69,5 +71,6 @@
   "You can restore it from the trash.": "Du kannst sie aus dem Papierkorb wiederherstellen.",
   "{calculation} by {property}": "{calculation} nach {property}",
   "{count} more not shown": "{count} weitere nicht angezeigt",
+  "{count} of {total} rows": "{count} von {total} Zeilen",
   "{count} of {total} rows with a value": "{count} von {total} Zeilen mit Wert"
 }

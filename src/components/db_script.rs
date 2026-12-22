@@ -30,7 +30,7 @@ pub async fn db_script(cx: &Cx) -> Result<impl View> {
 // Labels: English keys, translated where they are shown (`notes_text::t`).
 /// Every text the script shows, by its English: [`db_script`] hands them to it translated
 /// in `data-labels`, and the script looks each one up (`say`), falling back to the English.
-pub const LABELS: [&str; 11] = [
+pub const LABELS: [&str; 13] = [
     "Not saved — retry",
     "Saving…",
     "Saved",
@@ -39,6 +39,8 @@ pub const LABELS: [&str; 11] = [
     "Show theirs",
     "Untitled",
     "Saved · the row no longer matches this view",
+    "Saved · reload the page to see it",
+    "Search failed. Try again.",
     "Not saved: the connection or the server failed. Try again.",
     "Result: {type}",
     "Merged with someone else’s changes",
@@ -103,8 +105,8 @@ document.addEventListener("toggle", event => {
 //    `document` (cancelable), detail `{state, message, inline, retry, undo}`:
 //    - `saving`: a write went out;
 //    - `saved`: nothing is running or waiting any more (`message`: more to say, if any);
-//    - `refused`: the server refused the value (`message`; `inline` when it shows at the
-//      field already);
+//    - `refused`: the server refused the value, or a picker's search failed (`message`;
+//      `inline` when it shows at the field already);
 //    - `conflict`: it changed underneath; the choice shows at the field (`message`);
 //    - `failed`: the request failed (`retry()` sends it again);
 //    - `notice`: the page opened with a notice (`?notice=`, after a move to the trash and the
@@ -307,15 +309,91 @@ function tieTo(form, slot) {
 //    (`[data-view-body]`) are swapped for what the server renders now, so filters, sorts
 //    and the toolbar's rules are right. Focus and sideways scroll are kept. ──
 
+// Search is temporary. Replace the URL so reload and row links keep the query without
+// creating a history entry for every keystroke.
+let searchTimer;
+function searchRows(field, delay) {
+    clearTimeout(searchTimer);
+    const url = new URL(location.href);
+    if (field.value.trim()) url.searchParams.set("search", field.value);
+    else url.searchParams.delete("search");
+    history.replaceState(history.state, "", url);
+    searchTimer = setTimeout(async () => {
+        try {
+            await refreshView();
+        } catch {
+            if (location.href === url.href) searchFailed();
+        }
+    }, delay);
+}
+// Said above the rows, which are still the previous ones; the next refresh swaps it out.
+function searchFailed() {
+    const body = document.querySelector("[data-view-body]");
+    if (!body || body.querySelector("[data-search-error]")) return;
+    const error = document.createElement("p");
+    error.className = "py-2 text-sm text-error";
+    error.dataset.searchError = "";
+    error.setAttribute("role", "alert");
+    error.textContent = say("Search failed. Try again.");
+    body.prepend(error);
+}
+const rowSearch = "form[data-row-search] input[type=search]";
+document.addEventListener("input", event => {
+    if (event.target.matches(rowSearch) && !event.isComposing) searchRows(event.target, 150);
+});
+// Chrome sends no `input` after a composition (an accent, an IME) is committed.
+document.addEventListener("compositionend", event => {
+    if (event.target.matches?.(rowSearch)) searchRows(event.target, 150);
+});
+// The search field is not swapped under a composition; its end searches again.
+const composingSearch = () => composing && !!document.activeElement?.matches(rowSearch);
+document.addEventListener("submit", event => {
+    if (!event.target.matches("form[data-row-search]")) return;
+    event.preventDefault();
+    searchRows(event.target.querySelector("input[type=search]"), 0);
+});
+document.addEventListener("click", event => {
+    if (!event.target.closest("[data-clear-search]")) return;
+    const field = document.querySelector(rowSearch);
+    if (!field) return;
+    event.preventDefault();
+    field.value = "";
+    field.focus();
+    searchRows(field, 0);
+});
+
+async function fetchPage(url) {
+    const response = await fetch(url, { headers: { Accept: "text/html" } });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return new DOMParser().parseFromString(await response.text(), "text/html");
+}
+
+// Shows a save that went through, and answers what to say beside "Saved", if anything. A
+// refresh that fails here is not a failed save: sending the write again could add it twice.
+async function showSaved(refresh) {
+    try {
+        if ((await refresh()) === false) return say("Saved · the row no longer matches this view");
+    } catch {
+        return say("Saved · reload the page to see it");
+    }
+}
+
 async function refreshView(row, keep) {
     // `keep`: a new row stays in the view while its title is written, even if the filter
     // hides it; the next refresh decides by the filter again.
-    const url = new URL(location.href);
+    const href = location.href;
+    const url = new URL(href);
     if (keep) url.searchParams.set("keep", keep);
     const seen = widths;
-    const html = await (await fetch(url, { headers: { Accept: "text/html" } })).text();
-    if (held(seen)) return true;
-    const fresh = new DOMParser().parseFromString(html, "text/html");
+    const fresh = await fetchPage(url);
+    // A previous search can finish after a newer one.
+    if (href !== location.href || composingSearch() || held(seen)) return true;
+    swapView(fresh);
+    // The edited row is gone: it no longer matches the view's filter.
+    return !row || !!document.getElementById(row);
+}
+
+function swapView(fresh) {
     const focused = document.activeElement;
     const focusKey = focused?.getAttribute?.("popovertarget")
         ?? (focused?.id ? `#${CSS.escape(focused.id)}` : null);
@@ -335,13 +413,15 @@ async function refreshView(row, keep) {
         && (document.querySelector(`[popovertarget="${CSS.escape(focusKey)}"]`)
             ?? (focusKey.startsWith("#") ? document.querySelector(focusKey) : null));
     // Without scrolling to it: the view keeps where the reader had scrolled it.
-    if (again) again.focus({ preventScroll: true });
-    else if (card) {
+    if (again) {
+        again.focus({ preventScroll: true });
+        if (again.matches(rowSearch)) {
+            again.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+        }
+    } else if (card) {
         document.querySelector(`[data-card="${CSS.escape(card)}"] button[popovertarget]`)
             ?.focus({ preventScroll: true });
     }
-    // The edited row is gone: it no longer matches the view's filter.
-    return !row || !!document.getElementById(row);
 }
 
 // ── An agent changed something on this page (`oxidt-notes-changed`, sent by `db_webmcp`
@@ -354,16 +434,20 @@ document.addEventListener("oxidt-notes-changed", () => {
     clearTimeout(agentRefresh);
     agentRefresh = setTimeout(async () => {
         const seen = widths;
-        const response = await fetch(location.href, { headers: { Accept: "text/html" } });
-        if (!response.ok) return location.reload();
-        if (held(seen)) return;
-        const fresh = new DOMParser().parseFromString(await response.text(), "text/html");
-        // The view, and the sidebar's page tree (`page_tree`), which names what was renamed.
-        for (const selector of ["[data-view-bar]", "[data-view-body]", "nav[data-pages]"]) {
-            const next = fresh.querySelector(selector);
-            const current = document.querySelector(selector);
-            if (next && current) current.replaceWith(document.importNode(next, true));
+        const href = location.href;
+        const response = await fetch(href, { headers: { Accept: "text/html" } });
+        if (!response.ok) {
+            // A server that is down for a moment does not take the page with it.
+            if (response.status < 500) location.reload();
+            return;
         }
+        const html = await response.text();
+        if (href !== location.href || composingSearch() || held(seen)) return;
+        const fresh = new DOMParser().parseFromString(html, "text/html");
+        swapView(fresh);
+        // The sidebar's page tree (`page_tree`) names what was renamed.
+        const tree = fresh.querySelector("nav[data-pages]");
+        if (tree) document.querySelector("nav[data-pages]")?.replaceWith(document.importNode(tree, true));
         for (const form of document.querySelectorAll("form[data-autosave]")) {
             if (form.contains(document.activeElement) || form.dataset.conflict) continue;
             const next = [...fresh.querySelectorAll("form[data-autosave]")]
@@ -796,7 +880,7 @@ async function sendCell(form, submitter) {
             return;
         }
         popover?.hidePopover();
-        if (!(await refreshView(row))) note = say("Saved · the row no longer matches this view");
+        note = await showSaved(() => refreshView(row));
     } catch {
         failed = () => saveCell(form, submitter);
         report("failed");
@@ -875,7 +959,8 @@ document.addEventListener("toggle", event => {
         const row = form.closest("tr[id]")?.id;
         // After the picks still on their way.
         serial(target(form), async () => {
-            if (!(await refreshView(row))) report("saved", say("Saved · the row no longer matches this view"));
+            const note = await showSaved(() => refreshView(row));
+            if (note) report("saved", note);
         });
     }
 }, true);
@@ -895,6 +980,7 @@ document.addEventListener("submit", event => {
         slot?.classList.add("hidden");
         begin();
         let ok = false;
+        let note;
         try {
             const result = await post(form, submitter);
             if (result.error) {
@@ -909,16 +995,16 @@ document.addEventListener("submit", event => {
                 return;
             }
             ok = true;
-            if (result.row && "newRow" in form.dataset) await newRow(form, result.row);
+            if (result.row && "newRow" in form.dataset) note = await newRow(form, result.row);
             else if (result.done) location.assign(result.done);
             else if (form.dataset.done) location.assign(form.dataset.done);
             else if (form.dataset.json === "reload" || !document.querySelector("[data-view-body]")) location.reload();
-            else await refreshView();
+            else note = await showSaved(refreshView);
         } catch {
             failed = () => form.requestSubmit(submitter);
             report("failed");
         } finally {
-            end(ok);
+            end(ok, note);
         }
     }, false);
 });
@@ -928,7 +1014,8 @@ document.addEventListener("submit", event => {
 // at `data-new-row` + its id, where the title field has focus.
 async function newRow(form, row) {
     if (document.querySelector("[data-view-body] table")) {
-        await refreshView(null, row);
+        const note = await showSaved(() => refreshView(null, row));
+        if (note) return note;
         const title = document.querySelector(
             `tr[id$="-r-${CSS.escape(row)}"] td:first-child button[popovertarget]`);
         if (title) {
@@ -937,7 +1024,7 @@ async function newRow(form, row) {
         }
     }
     if (form.dataset.newRow) location.assign(form.dataset.newRow + row);
-    else await refreshView();
+    else return showSaved(refreshView);
 }
 
 // ── A form whose fields save one by one (`form[data-fields]`: a row opened as a page). Each
@@ -986,6 +1073,7 @@ function saveField(field) {
 async function sendField(field, keepalive = false) {
     begin();
     let ok = false;
+    let note;
     try {
         const response = await fetch(field.dataset.save, {
             method: "POST",
@@ -1003,19 +1091,18 @@ async function sendField(field, keepalive = false) {
         }
         ok = true;
         editError(field, "");
-        if (!keepalive) await refreshComputed();
+        if (!keepalive) note = await showSaved(refreshComputed);
     } catch {
         failed = () => saveField(field);
         report("failed");
     } finally {
-        end(ok);
+        end(ok, note);
     }
 }
 
 async function refreshComputed() {
     if (!document.querySelector("[data-computed][id]")) return;
-    const html = await (await fetch(location.href, { headers: { Accept: "text/html" } })).text();
-    const fresh = new DOMParser().parseFromString(html, "text/html");
+    const fresh = await fetchPage(location.href);
     for (const element of document.querySelectorAll("[data-computed][id]")) {
         const next = fresh.getElementById(element.id);
         if (next) element.replaceWith(document.importNode(next, true));
@@ -1124,6 +1211,7 @@ async function sendEdit(form, field, submitter) {
     };
     begin();
     let ok = false;
+    let note;
     try {
         const answer = await post(form, submitter, body);
         if (answer.error) {
@@ -1140,13 +1228,15 @@ async function sendEdit(form, field, submitter) {
             const header = menu && document.getElementById(`${menu}-label`);
             if (header) header.textContent = field.value.trim();
         }
-        if (form.dataset.edit === "swap" && editor) await swapEditor(editor, form, submitter);
+        if (form.dataset.edit === "swap" && editor) {
+            note = await showSaved(() => swapEditor(editor, form, submitter));
+        }
     } catch {
         restore();
         failed = () => saveEdit(form, field, submitter);
         report("failed");
     } finally {
-        end(ok);
+        end(ok, note);
     }
 }
 
@@ -1159,8 +1249,7 @@ async function swapEditor(editor, form, submitter) {
     const focus = option && submitter?.name
         ? `li[data-option="${CSS.escape(option)}"] button[name="${submitter.name}"][value="${CSS.escape(submitter.value)}"]`
         : form.elements.op?.value === "add" ? "input[data-new-option]" : null;
-    const html = await (await fetch(editor.dataset.src, { headers: { Accept: "text/html" } })).text();
-    const fresh = new DOMParser().parseFromString(html, "text/html")
+    const fresh = (await fetchPage(editor.dataset.src))
         .querySelector(`[data-property-edit="${CSS.escape(editor.dataset.propertyEdit)}"]`);
     if (!fresh) return;
     editor.replaceChildren(...document.importNode(fresh, true).childNodes);
@@ -1207,7 +1296,7 @@ document.addEventListener("toggle", event => {
     const edited = editor && editorsChanged.delete(editor.dataset.propertyEdit);
     if (edited || menusChanged.has(event.target)) {
         menusChanged.delete(event.target);
-        refreshView();
+        showSaved(refreshView).then(note => { if (note) report("saved", note); });
     }
 }, true);
 
@@ -1366,7 +1455,7 @@ function searchPicker(picker, query) {
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             items = (await response.json()).items ?? [];
         } catch {
-            return report("failed");
+            return report("refused", say("Search failed. Try again."));
         }
         if (searches.get(picker)?.asked !== asked) return;
         const list = picker.querySelector("[data-option]")?.parentElement

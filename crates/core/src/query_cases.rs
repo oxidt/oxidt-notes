@@ -91,6 +91,68 @@ fn load(name: &str) -> Fixture {
     }
 }
 
+#[test]
+fn search_uses_the_displayed_decimal_separator() {
+    let mut f = load("search");
+    let points = f.properties.iter().find(|p| p.name == "Points").unwrap();
+    crate::search_rows(
+        &mut f.rows,
+        "7,5",
+        &[points],
+        &HashMap::new(),
+        &BTreeMap::new(),
+        &HashMap::new(),
+        &|key| key.replace("1,234.5", "1.234,5"),
+    );
+    assert_eq!(f.rows.len(), 1);
+    assert_eq!(f.rows[0].title, "Review PR");
+}
+
+/// German sets `%` and `€` apart with a no-break space, which nobody types.
+#[test]
+fn search_finds_numbers_with_or_without_their_spaces() {
+    use crate::{NumberConfig, NumberFormat, PropertyKind, search_rows};
+    let f = load("search");
+    let points = f.properties.iter().find(|p| p.name == "Points").unwrap();
+    let german = |key: &str| match key {
+        "1,234.5" => "1.234,5".to_owned(),
+        "{symbol}{amount}" => "{amount} {symbol}".to_owned(),
+        "{number}%" => "{number} %".to_owned(),
+        _ => key.to_owned(),
+    };
+    let found = |config: NumberConfig, search: &str| {
+        let mut points = points.clone();
+        points.kind = PropertyKind::Number(config);
+        let mut rows = f.rows.clone();
+        search_rows(
+            &mut rows,
+            search,
+            &[&points],
+            &HashMap::new(),
+            &BTreeMap::new(),
+            &HashMap::new(),
+            &german,
+        );
+        rows.into_iter().map(|row| row.title).collect::<Vec<_>>()
+    };
+    let percent = NumberConfig {
+        format: NumberFormat::Percent,
+        ..Default::default()
+    };
+    let euro = NumberConfig {
+        format: NumberFormat::Currency,
+        currency: Some("EUR".to_owned()),
+        ..Default::default()
+    };
+    for search in ["750 %", "750%", "750\u{a0}%"] {
+        assert_eq!(found(percent.clone(), search), ["Review PR"], "{search:?}");
+    }
+    for search in ["7,50 €", "7,50€"] {
+        assert_eq!(found(euro.clone(), search), ["Review PR"], "{search:?}");
+    }
+    assert!(found(percent, "751 %").is_empty());
+}
+
 /// Every case whose rows come out other than `expected_ids`, as `name: got [...]`.
 fn failures(
     fixture: &Fixture,
@@ -358,7 +420,7 @@ fn board_columns_keep_their_order_and_membership() {
 /// Exercise the text a host can search using just the visible columns and resolved cells.
 #[test]
 fn search_uses_visible_cell_text() {
-    use crate::{CellDisplay, DatabaseView, Member, RelatedPage, cell_display, view_properties};
+    use crate::{DatabaseView, Member, RelatedPage, search_rows, view_properties};
     let f = load("search");
     let people = f
         .ctx
@@ -407,26 +469,17 @@ fn search_uses_visible_cell_text() {
         );
         assert!(readable);
         let columns = view_properties(&f.properties, &view);
-        let search = case["search"].as_str().unwrap().trim().to_lowercase();
-        let ids: Vec<_> = f
-            .rows
-            .iter()
-            .filter(|row| {
-                search.is_empty()
-                    || columns.iter().any(|property| {
-                        let text =
-                            match cell_display(property, row, &people, &related, &HashMap::new()) {
-                                CellDisplay::Empty
-                                | CellDisplay::Invalid(_)
-                                | CellDisplay::Error(_) => return false,
-                                CellDisplay::Checkbox(value) => value.to_string(),
-                                cell => cell.words(),
-                            };
-                        text.to_lowercase().contains(&search)
-                    })
-            })
-            .map(|row| row.id)
-            .collect();
+        let mut rows = f.rows.clone();
+        search_rows(
+            &mut rows,
+            case["search"].as_str().unwrap(),
+            &columns,
+            &people,
+            &related,
+            &HashMap::new(),
+            &str::to_owned,
+        );
+        let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
         assert_eq!(
             serde_json::json!(ids),
             case["expected_ids"],

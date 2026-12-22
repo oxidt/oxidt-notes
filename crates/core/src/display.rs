@@ -18,6 +18,47 @@ use crate::{
 /// they read (`rollups::number_formats`). A rollup missing here shows its number plainly.
 pub type NumberFormats = HashMap<Id, NumberConfig>;
 
+/// Narrow sorted, computed rows to those matching a substring in any one visible cell.
+/// Pass [`crate::view_properties`] and the same catalog as the renderer. Checkboxes match
+/// `true` or `false`, and numbers match with or without their spaces (`75%` finds `75 %`).
+/// Blank searches leave the rows alone.
+pub fn search_rows(
+    rows: &mut Vec<DatabaseRow>,
+    search: &str,
+    columns: &[&Property],
+    people: &HashMap<Id, Member>,
+    related_pages: &BTreeMap<String, RelatedPage>,
+    number_formats: &NumberFormats,
+    tr: &dyn Fn(&str) -> String,
+) {
+    let needle = search.trim().to_lowercase();
+    if needle.is_empty() {
+        return;
+    }
+    // `localize` sets signs and symbols apart with no-break spaces, which nobody types.
+    let packed = |text: &str| text.split_whitespace().collect::<String>();
+    let number_needle = packed(&needle);
+    let style = crate::numbers::NumberStyle::from_catalog(tr);
+    rows.retain(|row| {
+        columns.iter().any(|property| {
+            let text = match cell_display(property, row, people, related_pages, number_formats) {
+                CellDisplay::Empty | CellDisplay::Invalid(_) | CellDisplay::Error(_) => {
+                    return false;
+                }
+                CellDisplay::Checkbox(value) => value.to_string(),
+                CellDisplay::Number(text) => {
+                    let shown = crate::numbers::localize(&text, &style).to_lowercase();
+                    return packed(&shown).contains(&number_needle);
+                }
+                CellDisplay::Date(text) => crate::text::translate_date(&text, tr),
+                CellDisplay::Text(text) | CellDisplay::Link { label: text, .. } => text,
+                cell => cell.words(),
+            };
+            text.to_lowercase().contains(&needle)
+        })
+    });
+}
+
 /// One option of a select, multi-select or status cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tag {

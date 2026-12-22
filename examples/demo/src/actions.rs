@@ -58,24 +58,39 @@ fn all<'a>(fields: &'a [(String, String)], name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// The database page the form came from, with its `?view=` kept: read from the referrer, so
-/// the components need no hidden field for it.
+/// Return to the same database with its temporary search and the selected view.
 fn back_to(cx: &Cx, db: Id) -> String {
+    at_view(cx, db, None)
+}
+
+fn at_view(cx: &Cx, db: Id, selected: Option<Id>) -> String {
     let path = format!("/db/{db}");
-    let view = headers(cx)
+    let from = headers(cx)
         .get(header::REFERER)
         .and_then(|referrer| referrer.to_str().ok())
         .and_then(|referrer| url::Url::parse(referrer).ok())
-        .filter(|referrer| referrer.path() == path)
-        .and_then(|referrer| {
-            referrer
-                .query_pairs()
-                .find(|(key, _)| key == "view")
-                .and_then(|(_, view)| view.parse::<Id>().ok())
-        });
-    match view {
-        Some(view) => format!("{path}?view={view}"),
-        None => path,
+        .filter(|referrer| referrer.path() == path);
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    let mut view = selected;
+    if let Some(from) = from {
+        for (key, value) in from.query_pairs() {
+            match key.as_ref() {
+                "view" if view.is_none() => view = value.parse().ok(),
+                "search" if !value.trim().is_empty() => {
+                    query.append_pair("search", &value);
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(view) = view {
+        query.append_pair("view", &view.to_string());
+    }
+    let query = query.finish();
+    if query.is_empty() {
+        path
+    } else {
+        format!("{path}?{query}")
     }
 }
 
@@ -740,15 +755,10 @@ async fn load_view(db: Id, id: Id) -> Result<DatabaseView> {
         .ok_or_not_found()?)
 }
 
-/// The page showing `view`.
-fn at_view(db: Id, view: Id) -> String {
-    format!("/db/{db}?view={view}")
-}
-
 /// Validates the changed view against the properties and stores it.
-async fn save_view(db: Id, view: &mut DatabaseView) -> Result<SeeOther> {
+async fn save_view(cx: &Cx, db: Id, view: &mut DatabaseView) -> Result<SeeOther> {
     let properties = store::properties(pool(), db).await?;
-    let here = at_view(db, view.id);
+    let here = at_view(cx, db, Some(view.id));
     if let Err(field) = view.config.validate(view.view_type, &properties) {
         return Ok(refused_at(&here, &format!("The view is invalid: {field}.")));
     }
@@ -805,7 +815,7 @@ pub async fn add_view(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
     // Stored without a name: each reader sees its type in their language until someone names it.
     let name = "";
     let id = store::add_view(pool(), db, name, view_type, &config).await?;
-    Ok(see_other(at_view(db, id)))
+    Ok(see_other(at_view(cx, db, Some(id))))
 }
 
 /// The view's menu: rename, duplicate, delete, and its properties and grouping.
@@ -813,7 +823,7 @@ pub async fn add_view(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
 pub async fn change_view(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
     let db = *db_id(cx)?;
     let mut view = load_view(db, *view_id(cx)?).await?;
-    let here = at_view(db, view.id);
+    let here = at_view(cx, db, Some(view.id));
     let properties = store::properties(pool(), db).await?;
     // The group a board column stands for: an option id, or empty for "No …".
     let group = || Some(one(&fields, "group").to_owned()).filter(|group| !group.is_empty());
@@ -840,7 +850,7 @@ pub async fn change_view(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
             };
             let name = oxidt_notes_core::model::copy_name(&base, &|key| t(cx, key));
             let id = store::add_view(pool(), db, &name, view.view_type, &view.config).await?;
-            Ok(see_other(at_view(db, id)))
+            Ok(see_other(at_view(cx, db, Some(id))))
         }
         "delete" => {
             if store::delete_view(pool(), db, view.id).await? {
@@ -860,7 +870,7 @@ pub async fn change_view(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
                 return Ok(refused_at(&here, "Invalid chart settings."));
             };
             view.config.chart = Some(chart);
-            save_view(db, &mut view).await
+            save_view(cx, db, &mut view).await
         }
         "properties" => {
             let shown = all(&fields, "shown");
@@ -869,11 +879,11 @@ pub async fn change_view(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
                 view.config
                     .set_shown(view.view_type, &properties, property, on);
             }
-            save_view(db, &mut view).await
+            save_view(cx, db, &mut view).await
         }
         "group_by" => {
             view.config.group_by = one(&fields, "property").parse().ok();
-            save_view(db, &mut view).await
+            save_view(cx, db, &mut view).await
         }
         "hide" => {
             if let Some(property) = one(&fields, "property")
@@ -884,23 +894,23 @@ pub async fn change_view(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
                 view.config
                     .set_shown(view.view_type, &properties, property, false);
             }
-            save_view(db, &mut view).await
+            save_view(cx, db, &mut view).await
         }
         "hide_empty" => {
             view.config.hide_empty_groups = one(&fields, "on") == "on";
-            save_view(db, &mut view).await
+            save_view(cx, db, &mut view).await
         }
         "hide_group" => {
             let group = group();
             if !view.config.hidden_groups.contains(&group) {
                 view.config.hidden_groups.push(group);
             }
-            save_view(db, &mut view).await
+            save_view(cx, db, &mut view).await
         }
         "show_group" => {
             let group = group();
             view.config.hidden_groups.retain(|hidden| *hidden != group);
-            save_view(db, &mut view).await
+            save_view(cx, db, &mut view).await
         }
         _ => Ok(refused_at(&here, "Unknown action.")),
     }
@@ -914,7 +924,7 @@ pub async fn change_view(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
 pub async fn set_sort(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
     let db = *db_id(cx)?;
     let mut view = load_view(db, *view_id(cx)?).await?;
-    let here = at_view(db, view.id);
+    let here = at_view(cx, db, Some(view.id));
     let direction = if one(&fields, "direction") == "desc" {
         SortDirection::Desc
     } else {
@@ -942,7 +952,7 @@ pub async fn set_sort(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
         }
         _ => return Ok(refused_at(&here, "Pick a property to sort by.")),
     }
-    save_view(db, &mut view).await
+    save_view(cx, db, &mut view).await
 }
 
 /// One column's width in this view (`property`, `width` in pixels), from `db_script` when a
@@ -953,14 +963,14 @@ pub async fn set_width(cx: &Cx, Form(fields): Fields) -> Result<Response> {
     let property: Id = one(&fields, "property").parse().ok().ok_or_not_found()?;
     let width: u64 = one(&fields, "width").parse().ok().ok_or_not_found()?;
     found(store::set_column_width(pool(), db, view, property, width).await?)?;
-    saved(cx, &at_view(db, view), Ok(()))
+    saved(cx, &at_view(cx, db, Some(view)), Ok(()))
 }
 
 #[route(POST "/db/{db_id}/views/{view_id}/filter")]
 pub async fn add_filter(cx: &Cx, Form(fields): Fields) -> Result<Response> {
     let db = *db_id(cx)?;
     let mut view = load_view(db, *view_id(cx)?).await?;
-    let here = at_view(db, view.id);
+    let here = at_view(cx, db, Some(view.id));
     let properties = store::properties(pool(), db).await?;
     let property = one(&fields, "property")
         .parse::<Id>()
@@ -1019,7 +1029,7 @@ pub async fn clear_filter(cx: &Cx) -> Result<SeeOther> {
     let db = *db_id(cx)?;
     let mut view = load_view(db, *view_id(cx)?).await?;
     view.config.filter.children.clear();
-    save_view(db, &mut view).await
+    save_view(cx, db, &mut view).await
 }
 
 #[route(POST "/db/{db_id}/views/{view_id}/filter/remove")]
@@ -1031,5 +1041,5 @@ pub async fn remove_filter(cx: &Cx, Form(fields): Fields) -> Result<SeeOther> {
     {
         view.config.filter.children.remove(index);
     }
-    save_view(db, &mut view).await
+    save_view(cx, db, &mut view).await
 }
