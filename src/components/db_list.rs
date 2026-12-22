@@ -64,7 +64,7 @@ pub async fn db_list(
     let filtered = !view.config.filter.children.is_empty();
     let clear_action = format!("{base}/views/{}/filter/clear", view.id);
     Ok(view! {
-        <ul class="grid">
+        <ul class="grid grid-cols-[minmax(0,1fr)]">
             for (href, title, values) in &lines {
                 <li class="border-b border-base-300">
                     <a
@@ -85,13 +85,14 @@ pub async fn db_list(
                                 (title)
                             </span>
                         }
-                        // Beside the title; on phones on a second line, under it.
+                        // Beside the title, which keeps some room; on phones on a second line,
+                        // under it.
                         <span
-                            class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-base-content/70 max-sm:basis-full max-sm:ps-7"
+                            class="flex max-w-[70%] shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-base-content/70 max-sm:max-w-full max-sm:basis-full max-sm:ps-7"
                         >
                             for (label, display) in values {
                                 <span title=(label) class="flex items-center">
-                                    db_cell(display: display)
+                                    db_cell(display: display, plain: true)
                                 </span>
                             }
                         </span>

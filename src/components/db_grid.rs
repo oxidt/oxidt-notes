@@ -60,9 +60,10 @@ use super::db_types::{type_icon, type_label};
 /// shown on row hover or focus. The grid scrolls sideways inside its own box, its first
 /// column pinned (at most 40% of the width on phones).
 ///
-/// With `db_script`, the right edge of each header resizes its column: dragged, or with Left
-/// and Right when it has focus (`[data-resize]`, a `role="separator"`). The pinned column's
-/// width is fixed on phones, so its edge is not there.
+/// With `db_script`, the header row stays at the top of the window while the page scrolls
+/// past the table. The right edge of each header
+/// resizes its column: dragged, or with Left and Right when it has focus (`[data-resize]`, a
+/// `role="separator"`). The pinned column's width is fixed on phones, so its edge is not there.
 ///
 /// Relations and rollups: `databases` and `sources` feed the add-property menu (see
 /// `db_add_property`). A relation cell shows its linked rows as chips, each opening
@@ -117,8 +118,9 @@ pub async fn db_grid(
     let bound = |width| ViewColumn::new(Id::nil(), false, Some(width), false).width;
     let (min_width, max_width) = (bound(0).to_string(), bound(u64::MAX).to_string());
     // The edge that resizes a column sits on its grid line; nothing shows until it is hovered,
-    // dragged or focused, and only once the script runs.
-    let resize = "absolute inset-y-0 -end-1 z-[1] hidden w-2 cursor-col-resize touch-none select-none outline-none! after:absolute after:inset-y-0 after:start-[3px] after:w-0.5 hover:after:bg-primary focus-visible:after:bg-primary data-[resizing]:after:bg-primary [[data-js]_&]:block";
+    // dragged or focused, and only once the script runs. It stays inside its own header: the
+    // next one is painted over it.
+    let resize = "absolute inset-y-0 -end-px z-[1] hidden w-2 cursor-col-resize touch-none select-none outline-none! after:absolute after:inset-y-0 after:end-0 after:w-0.5 hover:after:bg-primary focus-visible:after:bg-primary data-[resizing]:after:bg-primary [[data-js]_&]:block";
     let unreadable = edit.map_or(&[][..], |edit| edit.unreadable.as_slice());
     let span = (columns.len() + unreadable.len() + 2).to_string();
     let add_id = format!("{id}-add");
@@ -136,13 +138,16 @@ pub async fn db_grid(
     let pinned = columns.first().map(|(property, _)| property.id);
     let pinned_width = columns.first().map_or(0, |(_, width)| *width);
     Ok(view! {
+        // `db_script` moves the header row down by `--head`, the part of the table above the
+        // window: the box scrolls sideways, so sticky cells follow it and not the page.
         <div
+            data-grid=""
             style=(format!("--pinned: {pinned_width}px"))
             class="overflow-x-auto overscroll-x-contain scroll-ps-(--pinned) max-sm:scroll-ps-[40vw]"
         >
             // Separate borders: a collapsed border stays behind when its sticky cell moves.
             <table
-                class="w-max min-w-full border-separate border-spacing-0 text-sm tabular-nums"
+                class="w-max min-w-full border-separate border-spacing-0 text-sm tabular-nums [&_td_:is(a,button)]:scroll-mt-10"
             >
                 <thead>
                     <tr>
@@ -151,9 +156,9 @@ pub async fn db_grid(
                                 scope="col"
                                 style=(format!("width: {width}px; min-width: {width}px"))
                                 class=(if pinned == Some(property.id) {
-                                    "sticky start-0 z-[2] border-b border-e border-base-300 bg-base-100 p-0 text-start font-normal text-base-content/60 max-sm:w-[40vw]! max-sm:min-w-[40vw]! max-sm:max-w-[40vw]!"
+                                    "sticky start-0 top-(--head,0px) z-[3] border-b border-e border-base-300 bg-base-100 p-0 text-start font-normal text-base-content/60 max-sm:w-[40vw]! max-sm:min-w-[40vw]! max-sm:max-w-[40vw]!"
                                 } else {
-                                    "relative border-b border-e border-base-300 p-0 text-start font-normal text-base-content/60"
+                                    "sticky top-(--head,0px) z-[2] border-b border-e border-base-300 bg-base-100 p-0 text-start font-normal text-base-content/60"
                                 })
                             >
                                 column_header(
@@ -203,13 +208,13 @@ pub async fn db_grid(
                             <th
                                 scope="col"
                                 style="width: 200px; min-width: 200px"
-                                class="border-b border-e border-base-300 p-0 text-start font-normal text-base-content/60"
+                                class="sticky top-(--head,0px) z-[2] border-b border-e border-base-300 bg-base-100 p-0 text-start font-normal text-base-content/60"
                             >
                                 unreadable_header(id: id, base: base, property: property)
                             </th>
                         }
                         <th
-                            class="w-9 min-w-9 border-b border-base-300 p-0 text-start font-normal"
+                            class="sticky top-(--head,0px) z-[2] w-9 min-w-9 border-b border-base-300 bg-base-100 p-0 text-start font-normal"
                         >
                             db_add_property(
                                 id: &add_id,
@@ -223,7 +228,9 @@ pub async fn db_grid(
                                 )
                             )
                         </th>
-                        <th class="w-full border-b border-base-300 p-0"></th>
+                        <th
+                            class="sticky top-(--head,0px) z-[2] w-full border-b border-base-300 bg-base-100 p-0"
+                        ></th>
                     </tr>
                 </thead>
                 <tbody>
@@ -774,13 +781,16 @@ pub async fn grid_cell(
     // The title shows "Untitled" when empty; a link shows its label, as a link can not sit
     // inside the button that opens the editor.
     let (text, text_class) = match &display {
-        CellDisplay::Text(text) if is_title => (Some(text.clone()), "font-medium"),
+        // A long word breaks instead of widening the column.
+        CellDisplay::Text(text) if is_title => {
+            (Some(text.clone()), "font-medium [overflow-wrap:anywhere]")
+        }
         CellDisplay::Empty if is_title => {
             (Some(t(cx, "Untitled")), "font-medium text-base-content/40")
         }
         CellDisplay::Link { label, .. } => (
             Some(label.clone()),
-            "underline decoration-base-content/30 underline-offset-2",
+            "underline decoration-base-content/30 underline-offset-2 [overflow-wrap:anywhere]",
         ),
         _ => (None, ""),
     };

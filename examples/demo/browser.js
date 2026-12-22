@@ -4,7 +4,10 @@ import assert from "node:assert/strict";
 
 const browser = (...args) => $`agent-browser --session notes-${process.pid} ${args}`.quiet();
 const click = selector => browser("click", selector);
-const wait = condition => browser("wait", "--fn", condition);
+const wait = async condition => {
+    const { exitCode } = await browser("wait", "--fn", condition).nothrow();
+    assert.equal(exitCode, 0, `never came true: ${condition}`);
+};
 const read = async expression => (await browser("--json", "eval", expression).json()).data.result;
 const search = "#db-filter input[data-filter]";
 const rowSearch = "[data-row-search] input[type=search]";
@@ -224,6 +227,76 @@ try {
     await browser("eval", breakReads);
     await click("[data-view-bar] form[data-new-row] button[type=submit]");
     await savedOnce();
+
+    // Long titles, links and words stay inside a phone: in every view, and on the row's page.
+    const long = Bun.argv[3];
+    await browser("set", "viewport", 390, 800);
+    await browser("open", long);
+    await browser("wait", "html[data-js]");
+    const pages = await read(`[...new Set([...document.querySelectorAll("[data-view-bar] a[href*='view=']")].map(a => a.href))]
+        .filter(href => /[?]view=[^&]*$/.test(href)).concat(document.querySelector("tbody tr[id] a[href*='row=']").href)`);
+    assert.equal(pages.length, 4, "a table, a list, a board and a row");
+    for (const page of pages) {
+        await browser("open", page);
+        await browser("wait", "html[data-js]");
+        assert.equal(await read("document.documentElement.scrollWidth"), 390, page);
+    }
+    // The long values are there, inside the link that opens the row, and none is cut off at
+    // the edge of its card or its line.
+    for (const page of pages.slice(1, 3)) {
+        await browser("open", page);
+        const cut = await read(`[...document.querySelectorAll("[data-view-body] li, [data-card]")]
+            .filter(item => item.scrollWidth > item.clientWidth).length`);
+        assert.equal(cut, 0, page);
+        const inside = `[...document.querySelectorAll("[data-view-body] a[href*='row=']")]
+            .find(link => link.innerText.startsWith("Row 1 ")).innerText`;
+        assert.equal((await read(inside)).match(/(unbroken)+/g).length, 2, "the link and the note");
+    }
+
+    // The header stays in sight while the page scrolls, and its menu opens at it.
+    await browser("set", "viewport", 900, 600);
+    await browser("open", long);
+    await browser("wait", "html[data-js]");
+    // Clicks must not land while the page still glides to a focused cell.
+    await browser("eval", "document.documentElement.style.setProperty('scroll-behavior', 'auto', 'important')");
+    const widest = "Math.max(...[...document.querySelectorAll('thead th')].slice(0, 5).map(th => th.offsetWidth))";
+    assert.ok(await read(widest) <= 300, "a long word must not widen its column");
+    const tops = "[...document.querySelectorAll('thead th')].map(th => Math.round(th.getBoundingClientRect().top))";
+    assert.ok((await read(tops)).every(top => top > 0));
+    await browser("eval", "scrollTo(0, 700)");
+    await wait(`${tops}.every(top => top === 0)`);
+    const inHeader = "document.elementFromPoint(document.querySelector('thead th').getBoundingClientRect().x + 20, 18).closest('thead')";
+    assert.ok(await read(`!!${inHeader}`), "rows must pass under the header");
+    await click("thead th:nth-child(2) button[popovertarget]");
+    await wait("document.querySelector('thead :popover-open')?.getAnimations().length === 0");
+    const menuTop = await read("document.querySelector('thead :popover-open').getBoundingClientRect().top");
+    assert.ok(menuTop >= 0 && menuTop < 100, `the menu opens at ${menuTop}`);
+    await browser("press", "Escape");
+    await browser("eval", 'document.dispatchEvent(new Event("oxidt-notes-changed")); document.querySelector("thead").dataset.before = ""');
+    await wait("!('before' in document.querySelector('thead').dataset)");
+    await wait(`${tops}.every(top => top === 0)`);
+    await browser("eval", "scrollTo(0, 0)");
+    await wait(`${tops}.every(top => top > 0)`);
+
+    const press = async (...keys) => { for (const key of keys) await browser("press", key); };
+
+    // Editing starts at the end of the text, by keyboard and by mouse; arrows stay in it.
+    const second = "tbody tr[id]:nth-child(2) td:first-child button[popovertarget]";
+    const caret = "[document.activeElement.selectionStart, document.activeElement.value]";
+    await browser("focus", second);
+    await press("Enter");
+    await wait("document.activeElement.matches(':popover-open input')");
+    assert.deepEqual(await read(caret), [5, "Row 2"]);
+    await press("ArrowLeft");
+    assert.deepEqual(await read(caret), [4, "Row 2"]);
+    await press("Escape");
+    await click(second);
+    await wait("document.activeElement.matches(':popover-open input')");
+    assert.deepEqual(await read(caret), [5, "Row 2"]);
+    // The Escape just before must not throw this edit away, however soon it comes.
+    await browser("keyboard", "type", "!");
+    await press("Enter");
+    await wait(`${rows}[1].includes("Row 2!")`);
 } finally {
     await browser("close");
 }

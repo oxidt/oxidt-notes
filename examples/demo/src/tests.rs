@@ -143,13 +143,57 @@ async fn browser_controls(pool: PgPool) {
                 .unwrap();
         }
     }
+    // A long table with values that do not fit a phone.
+    let long = database(&pool, "Long values").await;
+    let size = json!({ "expression": "1 + 1", "result_type": "number" });
+    let size = PropertyKind::parse(oxidt_notes_core::PropertyType::Formula, Some(&size)).unwrap();
+    let stage = json!({ "options": [{ "id": "now", "name": "Now", "color": "blue" }] });
+    let stage = PropertyKind::parse(oxidt_notes_core::PropertyType::Select, Some(&stage)).unwrap();
+    let mut wide = Vec::new();
+    for (name, kind) in [
+        ("Link", PropertyKind::Url),
+        ("Note", PropertyKind::Text),
+        ("Size", size),
+        ("Done", PropertyKind::Checkbox),
+        ("Stage", stage),
+    ] {
+        wide.push(property(&pool, long, name, kind).await);
+    }
+    for number in 1..=30 {
+        let id = row(&pool, long, &format!("Row {number}")).await;
+        if number == 1 {
+            let title = format!("Row 1 {}", "with a title longer than a phone ".repeat(4));
+            store::set_row_title(&pool, long, id, title.trim(), None)
+                .await
+                .unwrap();
+            let word = "unbroken".repeat(20);
+            let link = format!("https://example.com/{word}");
+            for (property, value) in [(&wide[0], &link), (&wide[1], &word)] {
+                store::set_value(&pool, long, id, property.id, Some(&json!(value)), None)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+    let all = store::properties(&pool, long).await.unwrap();
+    for kind in [
+        oxidt_notes_core::ViewType::List,
+        oxidt_notes_core::ViewType::Board,
+    ] {
+        let mut config = oxidt_notes_core::ViewConfig::for_view(kind, &all);
+        config.card_properties = wide.iter().map(|property| property.id).collect();
+        store::add_view(&pool, long, "", kind, &config)
+            .await
+            .unwrap();
+    }
     crate::POOL.set(pool).unwrap();
     let assets = topcoat::asset::AssetBundle::load_dir("target/browser-assets").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/db/{db}", listener.local_addr().unwrap());
+    let long_url = format!("http://{}/db/{long}", listener.local_addr().unwrap());
     let browser = tokio::task::spawn_blocking(move || {
         std::process::Command::new("bun")
-            .args(["browser.js", &url])
+            .args(["browser.js", &url, &long_url])
             .status()
             .unwrap()
     });

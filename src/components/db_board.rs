@@ -296,7 +296,7 @@ async fn board_card(
         <article
             data-card=(row.id.to_string())
             draggable="true"
-            class="group/card relative rounded-field border border-base-300 bg-base-100 shadow-xs hover:bg-base-200/60"
+            class="group/card relative rounded-field border [overflow-wrap:anywhere] border-base-300 bg-base-100 shadow-xs hover:bg-base-200/60"
         >
             <a
                 href=(format!("{row_href}{}", row.id))
@@ -316,7 +316,7 @@ async fn board_card(
                         class="flex min-w-0 items-center gap-1 text-xs"
                         title=(*label)
                     >
-                        db_cell(display: display)
+                        db_cell(display: display, plain: true)
                     </span>
                 }
             </a>
