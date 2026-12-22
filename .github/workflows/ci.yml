@@ -41,4 +41,5 @@ jobs:
       - name: Build gallery and check examples
         run: |
           cargo check --manifest-path gallery/Cargo.toml
+          cargo test --manifest-path examples/quickstart/Cargo.toml --all-features
           cargo test --manifest-path examples/demo/Cargo.toml

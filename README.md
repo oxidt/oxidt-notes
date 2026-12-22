@@ -8,12 +8,64 @@ with filters and sorts, rollups and a formula language.
 - `src/components` (`oxidt-notes`): a Topcoat UI registry that renders the
   core types with [oxidt-ui](https://github.com/oxidt/oxidt-ui)'s theme classes.
 - `gallery/`: a page that shows the components with sample data.
+- [`examples/quickstart/`](examples/quickstart/src/main.rs) builds a standalone GenUI report.
 - `examples/demo/`: a small Notion-like app with Postgres storage: a sidebar
   tree of pages and databases, Markdown pages, and databases edited in a grid.
 
 The app owns storage. It keeps properties, row values (one JSON value per
 property id) and view configs in its own tables, and calls the crate to
 validate and compute.
+
+## GenUI quickstart
+
+Build the example with [GenUI v0.6.1](https://github.com/oxidt/genui/tree/v0.6.1) from GitHub.
+
+```sh
+just quickstart
+```
+
+Open the printed file URL. The HTML includes the report, styles and interactions.
+It works offline without Postgres, a server or a JavaScript build.
+
+- Select Thursday in the line chart to pin its 14 hours above the chart.
+- Select Engineering in the bar chart to see its 17 hours.
+- Filter the work log by `Engineering` and sort by **Hours** to see the two tasks
+  behind that total. Filtering only affects the table.
+
+In [`main.rs`](examples/quickstart/src/main.rs), edit `sample()` and rerun the
+command. `data()` uses `ChartConfig::points` to group the rows and
+`cell_display` for the table. GenUI binds the four views to those results.
+The generated file contains all sample rows, including any you filter out.
+
+To try unreleased GenUI changes from a sibling checkout, add the following
+to the git-ignored `examples/quickstart/.cargo/config.toml` and rerun
+`just quickstart`. The checkout must match the pinned GenUI version.
+
+```toml
+[patch."https://github.com/oxidt/genui"]
+oxidt-genui = { path = "../../../oxidt-genui" }
+```
+
+### Ask the work log
+
+`just ask` runs the [local prompt demo](examples/quickstart/src/ask.rs) at
+[127.0.0.1:3102](http://127.0.0.1:3102). It needs llama.cpp with
+`llama-completion`. Cache the public Qwen model once (about 1.1 GB).
+
+```sh
+llama-completion -hf Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF:Q4_K_M -p "Hello" -n 1
+just ask
+```
+
+Try “Compare the teams in a table” or “Show total hours and a line chart for
+the week”. Expand **Show generated layout** to inspect the model's output.
+Each request runs locally with `--offline`. The model sees the question and
+seven allowed views. It chooses up to four and arranges them in a row or stack.
+GenUI binds those choices to the same ten sample tasks as the quickstart.
+The model can choose the wrong view, but it cannot write the figures or HTML.
+
+The first report is also saved to `examples/quickstart/target/ask.html`.
+The snapshot works offline. Stop the live demo with Ctrl+C.
 
 ## What the core crate does
 
@@ -435,8 +487,10 @@ What the app provides:
   own "Move to" form, keeping the board's scroll and focus; every popover is
   kept inside the window.
 
-The components use [Oxidt Icons](https://github.com/oxidt/oxidt-icons).
-Enable the features shown above and render icons with `icon(data: oxidt_icons::TABLE)`.
+[Oxidt Icons](https://github.com/oxidt/oxidt-icons) supplies the components’ icons.
+Enable its `topcoat` feature and Topcoat’s `icon` feature as shown above.
+Use `icon(data: oxidt_icons::TABLE)` to draw one yourself. The icons inherit
+the text colour and size.
 
 Apps that render charts can pass `charts: true` to `db_toolbar` or `db_views`
 to enable Chart in the add-view menu. The demo uses GenUI for rendering.
@@ -585,7 +639,7 @@ not yet checked against a Gemini client.
 ## Demo app
 
 `examples/demo` is a small Notion-like app in oxidt-ui's default theme.
-The demo uses [GenUI 0.6.1](https://github.com/oxidt/genui/tree/v0.6.1). The core, component registry and gallery build independently.
+The demo uses [GenUI v0.6.1](https://github.com/oxidt/genui/tree/v0.6.1) from GitHub. The core, component registry and gallery build independently.
 
 Choose **+ → Chart** for a new view. To start from an existing view with a
 visible numeric property, use **… → Preview chart → Save as chart**. The new
@@ -842,7 +896,9 @@ data to render in RSX.
 ## Checks
 
 ```sh
-just check     # fmt, topcoat fmt, clippy, tests, gallery, demo (its tests need the shared Postgres)
+just quickstart # generate examples/quickstart/target/quickstart.html
+just ask        # local GenUI prompt demo at http://127.0.0.1:3102
+just check     # fmt, topcoat fmt, clippy, tests, gallery, quickstart and demo (needs Postgres)
 just browser   # mobile and desktop demo checks in a fresh SQLx database
 just gallery   # https://oxidt-notes.localhost
 just demo      # https://oxidt-notes-demo.localhost
