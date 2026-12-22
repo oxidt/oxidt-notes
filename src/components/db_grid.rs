@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use oxidt_notes_core::{
     CellDisplay, DatabaseRow, DatabaseView, Id, Member, NumberFormats, Property, PropertyKind,
-    PropertyType, RelatedPage, UnreadableProperty, ViewColumn, cell_display, filter_operators,
+    PropertyType, RelatedPage, UnreadableProperty, ViewColumn, cell_display_in, filter_operators,
     number_config, raw_text,
     relations::{self, Lost},
     sortable, value_tag, view_properties,
@@ -21,7 +21,7 @@ use super::db_field::{db_field, field_name, has_field};
 use super::db_menu::db_menu;
 use super::db_property_edit::{EditContext, db_property_edit, delete_confirm};
 use super::db_toolbar::filter_form;
-use super::notes_text::{t, t_core};
+use super::notes_text::{t, t_core, time_zone};
 
 /// For a caller that passes no rollup number formats.
 static NO_FORMATS: std::sync::LazyLock<NumberFormats> =
@@ -242,12 +242,13 @@ pub async fn db_grid(
                                         base: base,
                                         property: property,
                                         row: row,
-                                        display: cell_display(
+                                        display: cell_display_in(
                                             property,
                                             row,
                                             people,
                                             related_pages,
                                             formats,
+                                            &time_zone(cx),
                                         ),
                                         row_href: row_href,
                                         related_pages: related_pages,

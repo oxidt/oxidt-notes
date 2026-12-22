@@ -977,6 +977,7 @@ async fn query(input: QueryRowsInput) -> Done {
             row_ids: ids.as_deref(),
             limit: input.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT),
             cursor: input.cursor.as_deref(),
+            search: None,
         },
     )?;
     let rows: Vec<Value> = page

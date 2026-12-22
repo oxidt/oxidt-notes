@@ -19,8 +19,8 @@ use crate::formula::FormulaType;
 use crate::rollups::RollupResult;
 use crate::{
     CellValue, DatabaseRow, DateConfig, DatePoint, FilterGroup, FilterNode, FilterOperator,
-    FilterRule, GroupOp, Property, PropertyKind, RollupFunction, SortDirection, StatusGroup,
-    ViewSort, parse_value,
+    FilterRule, GroupOp, Property, PropertyKind, RollupFunction, RowSearch, SortDirection,
+    StatusGroup, ViewSort, parse_value,
 };
 
 /// Who reads, and when and where: `"me"` is `user_id`, relative dates count from `now`, and
@@ -77,6 +77,8 @@ pub struct PageRequest<'a> {
     pub limit: usize,
     /// The previous page's `next_cursor`, or `None` for the first page.
     pub cursor: Option<&'a str>,
+    /// Only the filtered rows this search finds. A cursor belongs to its search.
+    pub search: Option<RowSearch<'a>>,
 }
 
 #[derive(Debug)]
@@ -102,6 +104,11 @@ pub fn query_page(
     const INVALID: &str = "Invalid cursor. Run the query again without a cursor.";
     // Keep full sort keys, even for long text. A truncated key would change the ordering.
     const MAX_CURSOR_BYTES: usize = 1 << 20;
+    let search = page.search.filter(|search| !search.needle().is_empty());
+    let searched = search.map(|search| {
+        let columns: Vec<_> = search.columns.iter().map(|p| p.id).collect();
+        (search.needle(), columns)
+    });
     let tag = |key: &RowKey| {
         let schema: Vec<_> = sorts
             .iter()
@@ -124,6 +131,7 @@ pub fn query_page(
             filter,
             sorts,
             schema,
+            searched,
             key,
         ])))
     };
@@ -144,7 +152,11 @@ pub fn query_page(
     if let Some(ids) = page.row_ids {
         rows.retain(|row| ids.contains(&row.id));
     }
-    let ordered = ordered_rows(rows, properties, filter, sorts, ctx);
+    let mut ordered = ordered_rows(rows, properties, filter, sorts, ctx);
+    if let Some(search) = search {
+        let found = search.matcher();
+        ordered.retain(|(_, row)| found(row));
+    }
     let count = ordered.len();
     let start = after.map_or(0, |key| {
         ordered.partition_point(|(row, _)| !row.compare(&key, sorts).is_gt())
@@ -190,7 +202,7 @@ fn ordered_rows(
         .collect();
     let mut ordered: Vec<_> = rows
         .into_iter()
-        .filter(|row| matches_filter(row, filter, &by_id, ctx))
+        .filter(|row| matches_filter(row, filter, &by_id, ctx) != Some(false))
         .map(|row| {
             let values = active
                 .iter()
@@ -464,49 +476,53 @@ fn rollup_cell(function: RollupFunction, raw: &Value) -> Option<Cell> {
     }
 }
 
-/// Whether `row` passes `group`: an `and` group needs every child, an `or` group one, and an
-/// empty group matches every row. A rule on a property that is not in `properties` matches.
+/// Whether `row` passes `group`: an `and` group needs every child, an `or` group one.
+/// `None` when the group asks nothing, and then it does not count in the group around it: it
+/// is empty, or all its rules are half-made (see [`matches_rule`]) or on a property that is
+/// not in `properties`. A filter that asks nothing matches every row.
 fn matches_filter(
     row: &DatabaseRow,
     group: &FilterGroup,
     properties: &HashMap<Id, &Property>,
     ctx: &QueryContext,
-) -> bool {
-    if group.children.is_empty() {
-        return true;
-    }
-    let passes = |child: &FilterNode| match child {
-        FilterNode::Group(group) => matches_filter(row, group, properties, ctx),
-        FilterNode::Rule(rule) => properties
-            .get(&rule.property_id)
-            .is_none_or(|property| matches_rule(row, rule, property, ctx)),
-    };
-    match group.op {
-        GroupOp::And => group.children.iter().all(passes),
-        GroupOp::Or => group.children.iter().any(passes),
-    }
+) -> Option<bool> {
+    let mut answers = group
+        .children
+        .iter()
+        .filter_map(|child| match child {
+            FilterNode::Group(group) => matches_filter(row, group, properties, ctx),
+            FilterNode::Rule(rule) => {
+                matches_rule(row, rule, properties.get(&rule.property_id)?, ctx)
+            }
+        })
+        .peekable();
+    answers.peek()?;
+    Some(match group.op {
+        GroupOp::And => answers.all(|passes| passes),
+        GroupOp::Or => answers.any(|passes| passes),
+    })
 }
 
-/// `matches` of `filter.ts`: a rule without a value (`null`, `""`, `[]`) matches every row,
-/// text compares ignore case, and dates compare the viewer's local days (a range by its start,
+/// `matches` of `filter.ts`, except that a rule without a value (`null`, `""`, `[]`) asks
+/// nothing (`None`), so it does not turn an `or` group into "every row". Text compares ignore case, and dates compare the viewer's local days (a range by its start,
 /// except `is`, which matches a day inside the range).
 fn matches_rule(
     row: &DatabaseRow,
     rule: &FilterRule,
     property: &Property,
     ctx: &QueryContext,
-) -> bool {
+) -> Option<bool> {
     use FilterOperator as Op;
     // Older views could store any rollup operator, even for the wrong result type.
     if matches!(property.kind, PropertyKind::Rollup(_))
         && crate::filter_value_kind(property.kind.filter_type(), rule.operator).is_none()
     {
-        return false;
+        return Some(false);
     }
     let cell = cell_of(row, property);
     match rule.operator {
-        Op::IsEmpty => return cell.is_none(),
-        Op::IsNotEmpty => return cell.is_some(),
+        Op::IsEmpty => return Some(cell.is_none()),
+        Op::IsNotEmpty => return Some(cell.is_some()),
         _ => {}
     }
     let value = &rule.value;
@@ -514,9 +530,9 @@ fn matches_rule(
         || value.as_str() == Some("")
         || value.as_array().is_some_and(Vec::is_empty)
     {
-        return true;
+        return None;
     }
-    match class_of(&property.kind) {
+    Some(match class_of(&property.kind) {
         Class::Text | Class::Pages => value.as_str().is_some_and(|needle| {
             let text = match &cell {
                 Some(Cell::Text(text)) => text.clone(),
@@ -566,8 +582,8 @@ fn matches_rule(
             None => false,
             Some(target) => match_date(cell.as_ref(), rule.operator, target, ctx),
         },
-        Class::Inert => true,
-    }
+        Class::Inert => return None,
+    })
 }
 
 fn match_text(text: &str, operator: FilterOperator, needle: &str) -> bool {

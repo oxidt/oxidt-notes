@@ -587,16 +587,28 @@ pub fn text(config: &RollupConfig, value: &Value, format: Option<&NumberConfig>)
 }
 
 /// A rollup's value as a cell shows it: like [`text`], with dates in the default date format
-/// (`Nov 20, 2026`) rather than as stored. [`text`] keeps the stored form, for exports.
+/// (`Nov 20, 2026`) rather than as stored, times in UTC. [`text`] keeps the stored form, for
+/// exports.
 #[must_use]
 pub fn shown_text(config: &RollupConfig, value: &Value, format: Option<&NumberConfig>) -> String {
+    let now = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
+    shown_text_in(config, value, format, &now)
+}
+
+/// [`shown_text`] with times in the zone of `now`.
+pub(crate) fn shown_text_in(
+    config: &RollupConfig,
+    value: &Value,
+    format: Option<&NumberConfig>,
+    now: &jiff::Zoned,
+) -> String {
     if value.is_number() {
         return text(config, value, format);
     }
     json_items(value)
         .iter()
         .map(|item| match item {
-            Item::Date(start, end) => crate::display::stored_date_text(start, end.as_deref()),
+            Item::Date(start, end) => crate::display::stored_date_text(start, end.as_deref(), now),
             other => other.text(),
         })
         .collect::<Vec<_>>()

@@ -12,7 +12,7 @@
 use oxidt_notes_core::{
     CellDisplay, Id, Property,
     history::{RowSnapshot, VersionKind, kept, restore_plan},
-    value_display,
+    value_display_in,
 };
 use topcoat::{
     Result,
@@ -22,7 +22,7 @@ use topcoat::{
 };
 
 use super::db_cell::display_text;
-use super::notes_text::{t, t_core};
+use super::notes_text::{t, t_core, time_zone};
 
 /// One version in the list.
 pub struct VersionEntry {
@@ -108,7 +108,8 @@ pub async fn version_history(
                 .iter()
                 .filter(|p| kept(&p.kind) && snapshot.properties.contains(&p.id))
                 .map(|p| {
-                    let shown = value_display(p, snapshot.values.get(&p.id.to_string()));
+                    let shown =
+                        value_display_in(p, snapshot.values.get(&p.id.to_string()), &time_zone(cx));
                     (
                         p.name.clone(),
                         match shown {

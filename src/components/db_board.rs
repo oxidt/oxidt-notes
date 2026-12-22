@@ -4,7 +4,7 @@ use oxidt_notes_core::{
     CellDisplay, DatabaseRow, DatabaseView, Id, Member, NumberFormats, Property, PropertyKind,
     RelatedPage,
     board::{Board, BoardColumn, moved},
-    cell_display, view_properties,
+    cell_display_in, view_properties,
 };
 use topcoat::{
     Result,
@@ -14,7 +14,7 @@ use topcoat::{
 };
 
 use super::db_cell::{db_cell, tag_class};
-use super::notes_text::t;
+use super::notes_text::{t, time_zone};
 
 /// For a caller that passes no rollup number formats.
 static NO_FORMATS: std::sync::LazyLock<NumberFormats> =
@@ -275,7 +275,14 @@ async fn board_card(
         .map(|property| {
             (
                 property.name.as_str(),
-                cell_display(property, row, people, related_pages, formats),
+                cell_display_in(
+                    property,
+                    row,
+                    people,
+                    related_pages,
+                    formats,
+                    &time_zone(cx),
+                ),
             )
         })
         .filter(|(_, display)| *display != CellDisplay::Empty)

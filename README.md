@@ -77,11 +77,11 @@ The snapshot works offline. Stop the live demo with Ctrl+C.
 | Convert values on a type change | `convert` |
 | Validate or repair a view against the properties | `ViewConfig::validate`, `ViewConfig::repair` |
 | Filter and sort rows | `query_rows` |
-| Search the displayed values of visible properties | `search_rows` with `view_properties` |
-| Read a page of matching rows in the same order | `query_page`, `PageRequest`, `RowPage` |
+| Search the displayed values of visible properties | `search_rows`, `RowSearch` with `view_properties` |
+| Read a page of matching rows in the same order | `query_page`, `PageRequest` (`search` for the matches of a search), `RowPage` |
 | Fill rollup and formula cells after a read | `compute` |
 | Check a formula while the user types | `formula::preview`, `formula::checked` |
-| What a cell shows (names, colours, number formats); a stored value that does not fit | `cell_display` (`CellDisplay::Invalid`), `raw_text`, `CellDisplay::words` |
+| What a cell shows (names, colours, number formats); a stored value that does not fit | `cell_display`, `cell_display_in` a reader's time zone (`CellDisplay::Invalid`), `raw_text`, `CellDisplay::words` |
 | What an editor says when its value changed underneath, and the two choices ("Keep 31 h", "Untick it", "Leave it empty") | `conflict::of_value`, `of_title`, `of_text` |
 | Two people's edits of one body merged, when they touch different lines | `merge::merge` (`Merged::Clean`, `Merged::Conflict`) |
 | A cell as plain text | `ExportRow::new` + `cell_text` |
@@ -202,11 +202,19 @@ sorts, then `db_grid` (or `db_table` for read-only).
 
 Pass `search: Some(search)` to `db_toolbar` to enable row search. Read `search`
 from the URL (default `""`). After `query_rows` and before paging or grouping,
-narrow the rows in place with the same translations as the cells.
+narrow the rows in place with the same translations as the cells. To read
+the matches in pages, pass the same `RowSearch` as `PageRequest::search` instead.
 
 ```rust,ignore
-search_rows(&mut rows, search, &view_properties(&properties, &view),
-            &people, &related_pages, &number_formats, &|key| t(cx, key));
+search_rows(&mut rows, RowSearch {
+    text: search,
+    columns: &view_properties(&properties, &view),
+    people: &people,
+    related_pages: &related_pages,
+    number_formats: &number_formats,
+    time_zone: &ctx.time_zone,
+    tr: &|key| t(cx, key),
+});
 ```
 
 Search matches a case-insensitive substring in any single visible cell. It
@@ -257,6 +265,12 @@ pub fn t(cx: &Cx, english: &str) -> String {
   and `1.234` typed is 1234 (a lone dot before exactly three digits groups thousands where
   the dot is the group mark). An app with its own number formatter replaces `t_number` and
   `number_style`. English reading is unchanged, so agents and imports read as before.
+- **Time zone.** Cells show times, and "Today", in the zone `notes_text::time_zone` returns: UTC
+  as installed. Return your reader's zone there and give `QueryContext::time_zone` the same one,
+  or a cell can show another day than the one it filters by. `conflict::of_value_in` takes it
+  too. A time is still edited as stored (`2026-11-20T14:00:00Z`), and agents and exports keep
+  that form. If you installed the components before `time_zone` existed and edited
+  `notes_text.rs`, copy the function into it.
 - **Copies.** A duplicated view, property or database is named with `model::copy_name` and the
   maker's translator (`{name} (copy)`, German `{name} (Kopie)`); an agent's stay English.
 
@@ -806,7 +820,8 @@ Numbers and property edits:
   zero. A sum, average, median, min, max or range rollup shows its target's
   format; counts do not; share functions stay percent;
 - dates show in their property's format: `Nov 9, 2026` (default), `2026-11-09`
-  or relative (Today, Tomorrow, Yesterday, in UTC), with 24 or 12 hour times.
+  or relative (Today, Tomorrow, Yesterday), with 24 or 12 hour times, in the
+  zone `notes_text::time_zone` returns (UTC as installed).
   Created and last edited time take the same two settings (by default
   `Oct 27, 2026 07:33`), and a rollup's or formula's dates show in the default
   format; exports and agents keep them as stored (RFC 3339, `start/end`);
