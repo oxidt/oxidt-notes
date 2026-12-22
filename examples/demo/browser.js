@@ -278,7 +278,37 @@ try {
     await browser("eval", "scrollTo(0, 0)");
     await wait(`${tops}.every(top => top > 0)`);
 
+    // Arrow keys move between cells, computed ones too, and up into the header.
+    const at = `(() => {
+        const cell = document.activeElement.closest("td, th");
+        return cell && !document.querySelector(":popover-open") ? [cell.parentElement.rowIndex, cell.cellIndex] : null;
+    })()`;
     const press = async (...keys) => { for (const key of keys) await browser("press", key); };
+    await browser("focus", "tbody tr[id] td:first-child button[popovertarget]");
+    assert.deepEqual(await read(at), [1, 0]);
+    await press("ArrowDown", "ArrowRight", "ArrowRight", "ArrowRight");
+    assert.deepEqual(await read(at), [2, 3]);
+    assert.equal(await read("document.activeElement.innerText"), "2");
+    assert.ok(await read("document.activeElement.getBoundingClientRect().right <= document.querySelector('[data-grid]').getBoundingClientRect().right + 1"));
+    await press("ArrowRight");
+    assert.deepEqual(await read(at), [2, 4]);
+    // Ticking swaps the view in; the keyboard stays on the box.
+    await press("Space");
+    await wait("document.querySelectorAll('tbody button[aria-pressed=true]').length === 1");
+    assert.deepEqual(await read(at), [2, 4]);
+    await press("ArrowUp", "ArrowUp");
+    assert.deepEqual(await read(at), [0, 4]);
+    await press("ArrowLeft", "ArrowLeft", "ArrowLeft", "ArrowLeft", "ArrowLeft", "ArrowDown");
+    assert.deepEqual(await read(at), [1, 0], "the edge of the table stops it");
+    // A cell reached upwards is not left under the header.
+    await press(...Array(20).fill("ArrowDown"), ...Array(14).fill("ArrowUp"));
+    assert.deepEqual(await read(at), [7, 0]);
+    assert.ok(await read(`document.activeElement.getBoundingClientRect().top
+        >= document.querySelector("thead").rows[0].cells[0].getBoundingClientRect().bottom`));
+    // The last row is followed by "New row".
+    await browser("focus", "tbody tr[id]:nth-last-child(2) td:nth-child(2) button");
+    await press("ArrowDown");
+    assert.ok(await read("document.activeElement.matches('tbody form[data-new-row] button')"));
 
     // Editing starts at the end of the text, by keyboard and by mouse; arrows stay in it.
     const second = "tbody tr[id]:nth-child(2) td:first-child button[popovertarget]";
@@ -297,6 +327,7 @@ try {
     await browser("keyboard", "type", "!");
     await press("Enter");
     await wait(`${rows}[1].includes("Row 2!")`);
+    assert.deepEqual(await read(at), [2, 0]);
 } finally {
     await browser("close");
 }

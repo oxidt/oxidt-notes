@@ -61,7 +61,7 @@ use super::db_types::{type_icon, type_label};
 /// column pinned (at most 40% of the width on phones).
 ///
 /// With `db_script`, the header row stays at the top of the window while the page scrolls
-/// past the table. The right edge of each header
+/// past the table, and the arrow keys move between cells. The right edge of each header
 /// resizes its column: dragged, or with Left and Right when it has focus (`[data-resize]`, a
 /// `role="separator"`). The pinned column's width is fixed on phones, so its edge is not there.
 ///
@@ -147,7 +147,7 @@ pub async fn db_grid(
         >
             // Separate borders: a collapsed border stays behind when its sticky cell moves.
             <table
-                class="w-max min-w-full border-separate border-spacing-0 text-sm tabular-nums [&_td_:is(a,button)]:scroll-mt-10"
+                class="w-max min-w-full border-separate border-spacing-0 text-sm tabular-nums [&_td_:is(a,button,[tabindex])]:scroll-mt-10"
             >
                 <thead>
                     <tr>
@@ -268,7 +268,8 @@ pub async fn db_grid(
                             // Read-only: the value as stored, for reading.
                             for property in unreadable {
                                 <td
-                                    class="min-h-9 border-e border-b border-base-300 px-2 py-2 align-top text-base-content/50 [overflow-wrap:anywhere]"
+                                    tabindex="-1"
+                                    class="min-h-9 scroll-mt-10 border-e border-b border-base-300 px-2 py-2 align-top text-base-content/50 [overflow-wrap:anywhere]"
                                 >
                                     if let Some(raw) = row.values.get(&property.id.to_string()) {
                                         (raw_text(raw))
@@ -891,7 +892,8 @@ pub async fn grid_cell(
                 </form>
             }
             Mode::ReadOnly => {
-                <div class=(read_class)>
+                // The arrow keys stop here too; Tab passes it by.
+                <div class=(read_class) tabindex=((!page).then_some("-1"))>
                     if empty {
                         <span class="text-base-content/35">(t(cx, "Empty"))</span>
                     } else {

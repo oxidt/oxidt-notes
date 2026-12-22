@@ -399,6 +399,8 @@ function swapView(fresh) {
         ?? (focused?.id ? `#${CSS.escape(focused.id)}` : null);
     // A card moved to another column gets new ids; it is found again by its row.
     const card = focused?.closest?.("[data-card]")?.dataset.card;
+    // A cell with no editor (a tick box, a computed value) is found by its place in the row.
+    const cell = focused?.closest?.("[data-grid] tr[id] > td");
     const scroll = [...document.querySelectorAll("[data-view-body] .overflow-x-auto")]
         .map(element => element.scrollLeft);
     for (const selector of ["[data-view-bar]", "[data-view-body]"]) {
@@ -421,6 +423,9 @@ function swapView(fresh) {
         }
     } else if (card) {
         document.querySelector(`[data-card="${CSS.escape(card)}"] button[popovertarget]`)
+            ?.focus({ preventScroll: true });
+    } else if (cell) {
+        gridStop(document.getElementById(cell.parentElement.id)?.cells[cell.cellIndex])
             ?.focus({ preventScroll: true });
     }
 }
@@ -1375,6 +1380,32 @@ document.addEventListener("focusin", event => {
     if (!field.matches?.("[popover] input[autofocus]:is([type=text], [type=url], [type=tel], [type=email])")) return;
     if (field.selectionEnd === null) field.select();
     else field.setSelectionRange(field.value.length, field.value.length);
+});
+
+// ── The arrow keys move between the cells of a table (`[data-grid]`), its header and its
+//    "New row" included. In an editor or a menu they keep their meaning. ──
+
+const gridStop = cell => cell?.matches("[tabindex]") ? cell : cell?.querySelector(
+    "button[popovertarget], button[aria-pressed], form[data-new-row] button, [tabindex='-1']");
+
+document.addEventListener("keydown", event => {
+    const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+    if (!step || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const cell = event.target.closest?.("[data-grid] :is(td, th)");
+    if (!cell || event.target.closest("[popover], [data-resize]")) return;
+    const row = cell.parentElement;
+    let next;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        next = gridStop(row.cells[cell.cellIndex + step]);
+    } else {
+        const beside = cell.closest("table").rows[row.rowIndex + step];
+        // "New row" is one cell as wide as the table.
+        next = gridStop(beside?.cells.length === 1 ? beside.cells[0] : beside?.cells[cell.cellIndex]);
+    }
+    event.preventDefault();
+    // Focus alone leaves a cell that is partly in sight cut off.
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView({ block: "nearest", inline: "nearest" });
 });
 
 // ── A table's header row stays at the top of the window while the page scrolls past it. ──
