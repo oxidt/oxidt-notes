@@ -7,6 +7,8 @@ const click = selector => browser("click", selector);
 const wait = condition => browser("wait", "--fn", condition);
 const read = async expression => (await browser("--json", "eval", expression).json()).data.result;
 const search = "#db-filter input[data-filter]";
+const rowSearch = "[data-row-search] input[type=search]";
+const results = "document.querySelector('[data-search-results]')?.innerText";
 const rule = "#db-filter details[open]";
 const rows = "Array.from(document.querySelectorAll('tbody tr[id]'), row => row.innerText)";
 
@@ -52,14 +54,72 @@ try {
     await wait(`${rows}.length === 2`);
     assert.ok((await read(rows)).every(row => !row.includes("Invite testers")));
 
-    // Both the toolbar and the table have been replaced by the filter POST.
+    // Search works inside the saved filter. Keep focus and the caret across refreshes.
+    await browser("fill", rowSearch, "PUB");
+    await browser("press", "ArrowLeft");
+    await wait(`${results}?.includes("1 of 2")`);
+    assert.match((await read(rows))[0], /Publish docs/);
+    assert.ok(await read(`document.activeElement.matches('${rowSearch}') && document.activeElement.selectionStart === 2`));
+    assert.equal(await read("document.documentElement.scrollWidth"), 320);
+    await browser("fill", rowSearch, "Invite");
+    await wait(`${results}?.includes("No matching rows")`);
+    assert.deepEqual(await read(rows), []);
+    await click("[data-clear-search]");
+    await wait(`${rows}.length === 2`);
+    assert.ok(await read("!new URL(location.href).searchParams.has('search')"));
+
+    // An accent or an IME: Chrome's last `input` still says `isComposing`. An agent's change
+    // must not swap the field meanwhile; once it does, focus and the caret stay.
+    const field = `document.querySelector('${rowSearch}')`;
+    await browser("eval", `{
+        const field = ${field};
+        field.focus();
+        field.dataset.before = "";
+        field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        field.value = "pub";
+        field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+        document.dispatchEvent(new Event("oxidt-notes-changed"));
+    }`);
+    await Bun.sleep(1000);
+    assert.ok(await read(`'before' in ${field}.dataset`), "a composition must not be swapped away");
+    await browser("eval", `${field}.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }))`);
+    await wait(`${results}?.includes("1 of 2")`);
+    await browser("eval", `{
+        const field = ${field};
+        field.dataset.before = "";
+        field.setSelectionRange(1, 1);
+        document.dispatchEvent(new Event("oxidt-notes-changed"));
+    }`);
+    await wait(`!('before' in ${field}.dataset)`);
+    assert.ok(await read(`document.activeElement === ${field} && ${field}.selectionStart === 1`));
+
+    // A failed search says so and keeps the page; the next one clears it.
+    await browser("eval", `window.samePage = true; window.realFetch = fetch;
+        window.fetch = async () => new Response("", { status: 503 })`);
+    await browser("fill", rowSearch, "Invite");
+    await browser("wait", "[data-search-error]");
+    await browser("eval", `document.dispatchEvent(new Event("oxidt-notes-changed"))`);
+    await Bun.sleep(500);
+    assert.ok(await read("window.samePage === true"), "a failed refresh must not reload the page");
+    await browser("eval", "window.fetch = window.realFetch");
+    await browser("fill", rowSearch, "");
+    await wait(`${rows}.length === 2 && !document.querySelector('[data-search-error]')`);
+
+    // The search survives sorting and reloading. Escape restores the filtered view.
     await browser("set", "viewport", 1280, 800);
+    await browser("fill", rowSearch, "Delivery");
+    await wait(`${results}?.includes("2 of 2")`);
     await click("button[popovertarget=db-sort]:not([popovertargetaction])");
     assert.ok(await read("document.querySelector('#db-sort:popover-open').offsetWidth < 400"));
     await browser("select", "#db-sort [name=property]", "Hours");
     await click("#db-sort button[type=submit]");
     await wait(`${rows}[0].includes("Publish docs")`);
     assert.match((await read(rows))[1], /Review copy/);
+    await browser("reload");
+    await wait(`${results}?.includes("2 of 2")`);
+    await click(rowSearch);
+    await browser("press", "Escape");
+    await wait(`!${results}`);
 
     await click("button[popovertarget=db-more]:not([popovertargetaction])");
     await click('#db-more a[href*="chart="]');
@@ -78,12 +138,22 @@ try {
     await browser("find", "role", "link", "click", "--name", "Back");
     await wait(`${rows}.length === 2`);
 
+    // Submit the plain GET form directly, bypassing the live search handler.
+    await browser("eval", `const field = document.querySelector('${rowSearch}');
+        field.value = "75%"; field.form.submit()`);
+    await wait(`${results}?.includes("1 of 2")`);
+    assert.match((await read(rows))[0], /Publish docs/);
+    await click("[data-clear-search]");
+    await wait(`${rows}.length === 2`);
+
     // A bookmarked chart must stop showing a column once the view hides it.
     await click("button[popovertarget=db-view-menu]:not([popovertargetaction])");
     await wait("!document.querySelector('#db-view-menu').getAnimations().length");
     await click("[data-pane=properties] > summary");
     await click('li[data-option="Progress"] input[type=checkbox]');
     await wait("document.querySelector('thead') && !document.querySelector('thead').innerText.includes('Progress')");
+    await browser("fill", rowSearch, "75%");
+    await wait(`${results}?.includes("No matching rows")`);
     await browser("open", progress);
     await browser("wait", "[data-view-body]");
     assert.equal(await read("document.querySelectorAll('figure[data-genui]').length"), 0);
@@ -122,6 +192,38 @@ try {
     await wait("document.querySelector('figure')?.innerText.includes('Row count by Team')");
     assert.deepEqual(await read(bars), ["Delivery: 2", "Growth: 1"]);
     assert.equal(await read("document.documentElement.scrollWidth"), 360);
+    await browser("fill", rowSearch, "Publish docs");
+    await wait(`${results}?.includes("1 of 3")`);
+    assert.deepEqual(await read(bars), ["Delivery: 1"]);
+
+    // A write that went through is saved, even when showing it fails: a retry would send it
+    // twice. Here a cell and a new row.
+    await browser("set", "viewport", 1280, 800);
+    const url = new URL(Bun.argv[2]);
+    const breakReads = `window.states = []; window.posts = 0;
+        document.addEventListener("oxidt-notes-status", event => states.push(event.detail));
+        const real = fetch;
+        window.fetch = (url, init) => init?.method === "POST"
+            ? (posts++, real(url, init)) : Promise.resolve(new Response("", { status: 503 }))`;
+    const savedOnce = async () => {
+        await wait("states.some(({ state }) => state === 'saved' || state === 'failed')");
+        assert.deepEqual(await read("states.map(({ state }) => state)"), ["saving", "saved"]);
+        assert.match(await read("states.at(-1).message"), /reload the page/);
+        assert.equal(await read("posts"), 1);
+    };
+    await browser("open", url.href);
+    await browser("wait", "html[data-js]");
+    await browser("eval", breakReads);
+    await click("tbody tr[id] td:first-child button[popovertarget]");
+    await browser("fill", ":popover-open form[data-cell=text] input:not([type=hidden])", "Publish the docs");
+    await browser("press", "Enter");
+    await savedOnce();
+    await browser("open", url.href);
+    await browser("wait", "html[data-js]");
+    assert.match((await read(rows))[0], /Publish the docs/);
+    await browser("eval", breakReads);
+    await click("[data-view-bar] form[data-new-row] button[type=submit]");
+    await savedOnce();
 } finally {
     await browser("close");
 }

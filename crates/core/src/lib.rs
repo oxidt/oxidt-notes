@@ -69,7 +69,7 @@ pub use calendar::CalendarMode;
 pub use computed::{ComputeInput, RelatedPage, compute, is_computed};
 pub use contact::{MAX_EMAIL_CHARS, MAX_PHONE_CHARS};
 pub use display::{
-    CellDisplay, NumberFormats, RAW_CHARS, Tag, cell_display, number_config, raw_text,
+    CellDisplay, NumberFormats, RAW_CHARS, Tag, cell_display, number_config, raw_text, search_rows,
     value_display,
 };
 pub use export::{ExportRow, cell_text, is_number, view_properties};

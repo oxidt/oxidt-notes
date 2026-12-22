@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use oxidt_notes_core::{
     Id, NumberFormats, PropertyKind, PropertyType, QueryContext, ViewType, board,
     edit::{self, Usage},
-    formula, page_links, query_rows, relations, rollups,
+    formula, page_links, query_rows, relations, rollups, search_rows,
     tree::{self, NodeKind},
     value_tag, view_properties, with_kept,
 };
@@ -40,6 +40,8 @@ struct Query {
     q: Option<String>,
     /// The view shown; the first one when missing or unknown.
     view: Option<Id>,
+    /// Temporary search over this view's visible properties.
+    search: Option<String>,
     /// Read-only chart of a numeric property shown in this view.
     chart: Option<Id>,
     /// The row open as a page.
@@ -188,19 +190,39 @@ pub async fn database_page(cx: &Cx) -> Result<impl View> {
             .collect(),
     };
     let all_rows = rows.clone();
+    let mut rows = query_rows(
+        rows,
+        &properties,
+        &view.config.filter,
+        &view.config.sorts,
+        &ctx,
+    );
+    let total = rows.len();
+    let search = query.search.as_deref().unwrap_or_default();
+    let searching = !search.trim().is_empty();
+    let tabs = if !searching {
+        "?view=".to_owned()
+    } else {
+        search_rows(
+            &mut rows,
+            search,
+            &view_properties(&properties, &view),
+            &people,
+            &related_pages,
+            &number_formats,
+            &|key| t(cx, key),
+        );
+        let encoded: String = url::form_urlencoded::byte_serialize(search.as_bytes()).collect();
+        format!("?search={encoded}&view=")
+    };
+    let count = rows.len();
     let rows = with_kept(
-        query_rows(
-            rows,
-            &properties,
-            &view.config.filter,
-            &view.config.sorts,
-            &ctx,
-        ),
+        rows,
         &all_rows,
         query.keep.filter(|_| query.chart.is_none()),
     );
     let base = format!("/db/{db}");
-    let here = format!("{base}?view={}", view.id);
+    let here = format!("{base}{tabs}{}", view.id);
     let row_href = format!("{here}&row=");
     let view_action = format!("{base}/views/{}", view.id);
     let title_action = format!("{base}/title");
@@ -392,7 +414,8 @@ pub async fn database_page(cx: &Cx) -> Result<impl View> {
                     db_toolbar(
                         id: "db",
                         base: &base,
-                        href: "?view=",
+                        href: &tabs,
+                        search: Some(search),
                         views: &views,
                         current: view.id,
                         charts: true,
@@ -480,7 +503,36 @@ pub async fn database_page(cx: &Cx) -> Result<impl View> {
                         }
                     )
                     <div data-view-body="">
+                        if searching {
+                            <div
+                                class="flex items-center gap-3 py-2 text-sm"
+                                role="status"
+                                data-search-results=""
+                            >
+                                <span class="text-base-content/70">
+                                    (if count == 0 {
+                                        t(cx, "No matching rows")
+                                    } else {
+                                        t(cx, "{count} of {total} rows")
+                                            .replace("{count}", &count.to_string())
+                                            .replace("{total}", &total.to_string())
+                                    })
+                                </span>
+                                <a
+                                    href=(format!("{base}?view={}", view.id))
+                                    data-clear-search=""
+                                    class="link link-hover"
+                                >
+                                    (t(cx, "Clear search"))
+                                </a>
+                            </div>
+                        }
                         match view.view_type {
+                            _ if searching && rows.is_empty() => {
+                                // The empty state above keeps the saved filter intact.
+
+
+                            }
                             ViewType::Chart => {
                                 crate::report::saved(
                                     action: &view_action,

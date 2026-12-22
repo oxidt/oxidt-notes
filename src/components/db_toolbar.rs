@@ -63,6 +63,9 @@ pub async fn db_toolbar(
     #[default] number_formats: Option<&NumberFormats>,
     #[default] edit: Option<&EditContext>,
     #[default] row_href: Option<&str>,
+    /// With a value (even empty), offer GET `?view=…&search=…`. The script updates as you type.
+    #[default]
+    search: Option<&str>,
     /// The app can render and save a chart view.
     #[default]
     charts: bool,
@@ -100,12 +103,26 @@ pub async fn db_toolbar(
     let (filter_menu, sort_menu) = (format!("{id}-filter"), format!("{id}-sort"));
     let accordion = format!("{id}-filter-property");
     // Quiet text buttons; a rule in use makes its button full strength.
-    let (quiet, active) = (
-        "btn btn-ghost btn-sm font-normal text-base-content/60 max-sm:btn-md max-[23rem]:btn-square",
-        "btn btn-ghost btn-sm font-normal text-base-content max-sm:btn-md max-[23rem]:btn-square",
-    );
-    let filter_class = if chips.is_empty() { quiet } else { active };
-    let sort_class = if sorts.is_empty() { quiet } else { active };
+    let (square, label) = if search.is_some() {
+        ("max-sm:btn-square", "max-sm:sr-only")
+    } else {
+        ("max-[23rem]:btn-square", "max-[23rem]:sr-only")
+    };
+    let (new_square, new_label) = if search.is_some() {
+        ("max-[23rem]:btn-square", "max-[23rem]:sr-only")
+    } else {
+        ("", "")
+    };
+    let rule_class = |empty| {
+        let color = if empty {
+            "text-base-content/60"
+        } else {
+            "text-base-content"
+        };
+        format!("btn btn-ghost btn-sm font-normal max-sm:btn-md {square} {color}")
+    };
+    let filter_class = rule_class(chips.is_empty());
+    let sort_class = rule_class(sorts.is_empty());
     let more_menu = format!("{id}-more");
     let new_action = format!("{base}/rows");
     let remove_action = format!("{base}/views/{current}/filter/remove");
@@ -129,7 +146,40 @@ pub async fn db_toolbar(
                     properties: properties,
                     edit: edit
                 )
-                <div class="ms-auto flex shrink-0 items-center gap-0.5 py-1 sm:gap-1">
+                <div
+                    class="ms-auto flex shrink-0 items-center gap-0.5 py-1 max-sm:has-[form[data-row-search]]:w-full sm:gap-1"
+                >
+                    if let Some(value) = search {
+                        <form
+                            method="get"
+                            action=(base)
+                            role="search"
+                            data-row-search=""
+                            class="input input-sm w-44 min-w-0 gap-1 px-2 max-sm:h-10 max-sm:flex-1 max-sm:text-base"
+                        >
+                            <input
+                                type="hidden"
+                                name="view"
+                                value=(current.to_string())
+                            >
+                            <button
+                                type="submit"
+                                class="text-base-content/60"
+                                aria-label=(t(cx, "Search rows"))
+                            >
+                                icon(data: oxidt_icons::SEARCH)
+                            </button>
+                            <input
+                                type="search"
+                                name="search"
+                                id=(format!("{id}-search"))
+                                value=(value)
+                                aria-label=(t(cx, "Search rows"))
+                                placeholder=(t(cx, "Search"))
+                                class="min-w-0 grow"
+                            >
+                        </form>
+                    }
                     <button
                         type="button"
                         popovertarget=(&filter_menu)
@@ -137,7 +187,7 @@ pub async fn db_toolbar(
                         class=(filter_class)
                     >
                         icon(data: oxidt_icons::FILTER)
-                        <span class="max-[23rem]:sr-only">(t(cx, "Filter"))</span>
+                        <span class=(label)>(t(cx, "Filter"))</span>
                     </button>
                     db_menu(
                         id: &filter_menu,
@@ -187,7 +237,7 @@ pub async fn db_toolbar(
                         class=(sort_class)
                     >
                         icon(data: oxidt_icons::SORT)
-                        <span class="max-[23rem]:sr-only">(t(cx, "Sort"))</span>
+                        <span class=(label)>(t(cx, "Sort"))</span>
                     </button>
                     db_menu(
                         id: &sort_menu,
@@ -205,7 +255,7 @@ pub async fn db_toolbar(
                         style=(format!("anchor-name: --{more_menu}"))
                         aria-label=(t(cx, "More actions"))
                         title=(t(cx, "More actions"))
-                        class=(format!("{quiet} btn-square"))
+                        class="btn btn-ghost btn-sm btn-square text-base-content/60 max-sm:btn-md"
                     >
                         icon(data: oxidt_icons::MORE)
                     </button>
@@ -223,10 +273,12 @@ pub async fn db_toolbar(
                     >
                         <button
                             type="submit"
-                            class="btn btn-primary btn-sm ms-1 max-sm:btn-md"
+                            class=(format!(
+                                "btn btn-primary btn-sm ms-1 max-sm:btn-md {new_square}",
+                            ))
                         >
                             icon(data: oxidt_icons::ADD)
-                            (t(cx, "New"))
+                            <span class=(new_label)>(t(cx, "New"))</span>
                         </button>
                     </form>
                 </div>
