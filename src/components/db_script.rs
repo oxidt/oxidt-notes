@@ -408,6 +408,7 @@ function swapView(fresh) {
     }
     document.querySelectorAll("[data-view-body] .overflow-x-auto")
         .forEach((element, at) => { element.scrollLeft = scroll[at] ?? 0; });
+    pinHeads();
     remembered(document.querySelector("[data-view-body]") ?? document);
     const again = focusKey
         && (document.querySelector(`[popovertarget="${CSS.escape(focusKey)}"]`)
@@ -936,6 +937,12 @@ document.addEventListener("keydown", event => {
     }
 }, true);
 
+// Typing after Escape is a new edit: the Escape may have ended a composition or closed a date
+// picker instead of the editor, or the editor was open again before its `toggle` came.
+document.addEventListener("input", event => {
+    cancelled.delete(event.target.closest?.("form[data-cell]"));
+}, true);
+
 document.addEventListener("toggle", event => {
     const popover = event.target;
     // Popovers only: a `<details>` holding cells (more properties) toggles too.
@@ -1359,6 +1366,27 @@ document.addEventListener("keydown", event => {
     popover.hidePopover();
     next.focus();
 }, true);
+
+// ── An editor or a menu opens with the caret after its text: focus alone puts it before. An
+//    email field cannot place it, so all of it is selected. ──
+
+document.addEventListener("focusin", event => {
+    const field = event.target;
+    if (!field.matches?.("[popover] input[autofocus]:is([type=text], [type=url], [type=tel], [type=email])")) return;
+    if (field.selectionEnd === null) field.select();
+    else field.setSelectionRange(field.value.length, field.value.length);
+});
+
+// ── A table's header row stays at the top of the window while the page scrolls past it. ──
+
+function pinHeads() {
+    for (const grid of document.querySelectorAll("[data-grid]")) {
+        grid.style.setProperty("--head", `${Math.max(0, -grid.getBoundingClientRect().top)}px`);
+    }
+}
+addEventListener("scroll", pinHeads, { passive: true });
+addEventListener("resize", pinHeads);
+pinHeads();
 
 // ── Formulas (`[data-formula]`, the URL that checks one): while one is typed, its result
 //    type or its error shows in the form's `[data-formula-status]`. ──

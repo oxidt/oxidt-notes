@@ -65,7 +65,9 @@ pub fn display_text(cx: &Cx, display: &CellDisplay) -> String {
 /// Get `display` from `oxidt_notes_core::cell_display_in`, which resolves option names and
 /// colours, member names, related row titles and number formats. An empty cell renders
 /// nothing. A stored value that does not fit its property shows a warning marker with the raw
-/// text as its tooltip; the row's form shows it in full (`db_field`).
+/// text as its tooltip; the row's form shows it in full (`db_field`). A long word breaks
+/// instead of widening what it is in. With `plain`, a link shows as text: pass it inside a
+/// link, as a link cannot hold another.
 ///
 /// ```ignore
 /// let zone = time_zone(cx);
@@ -73,14 +75,17 @@ pub fn display_text(cx: &Cx, display: &CellDisplay) -> String {
 /// view! { <td>db_cell(display: &display)</td> }
 /// ```
 #[component]
-pub async fn db_cell(cx: &Cx, display: &CellDisplay) -> Result<impl View> {
+pub async fn db_cell(cx: &Cx, display: &CellDisplay, #[default] plain: bool) -> Result<impl View> {
     Ok(view! {
         match display {
             CellDisplay::Empty => {
 
             }
             CellDisplay::Text(text) => {
-                <span>(text)</span>
+                <span class="[overflow-wrap:anywhere]">(text)</span>
+            }
+            CellDisplay::Link { label, .. } if plain => {
+                <span class="[overflow-wrap:anywhere]">(label)</span>
             }
             CellDisplay::Number(number) => {
                 <span class="tabular-nums">(t_number(cx, number))</span>
@@ -105,7 +110,11 @@ pub async fn db_cell(cx: &Cx, display: &CellDisplay) -> Result<impl View> {
                 >
             }
             CellDisplay::Link { href, label } => {
-                <a href=(href) class="link" rel="noopener noreferrer nofollow">
+                <a
+                    href=(href)
+                    class="link [overflow-wrap:anywhere]"
+                    rel="noopener noreferrer nofollow"
+                >
                     (label)
                 </a>
             }
