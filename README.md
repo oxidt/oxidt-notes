@@ -5,6 +5,8 @@ with filters and sorts, rollups and a formula language.
 
 - `crates/core` (`oxidt-notes-core`): the rules, with no storage and no
   rendering. It works in any Rust app, server-rendered (Topcoat) or Dioxus.
+- `crates/postgres` (`oxidt-notes-postgres`): optional Postgres storage for pages,
+  databases, rows, version history and trash ([README](crates/postgres/README.md)).
 - `src/components` (`oxidt-notes`): a Topcoat UI registry that renders the
   core types with [oxidt-ui](https://github.com/oxidt/oxidt-ui)'s theme classes.
 - `gallery/`: a page that shows the components with sample data.
@@ -156,12 +158,14 @@ sorts, formulas and rollups that use it degrade as for a deleted property.
 [dependencies]
 oxidt-icons = { version = "0.1", features = ["topcoat"] }
 topcoat = { version = "=0.12.1", features = ["ui", "tailwind", "icon"] }
-oxidt-notes-core = { git = "https://github.com/oxidt/oxidt-notes", tag = "v0.2.0" }
-oxidt-notes = { git = "https://github.com/oxidt/oxidt-notes", tag = "v0.2.0" }
+oxidt-notes-core = { git = "https://github.com/oxidt/oxidt-notes", tag = "v0.3.0" }
+oxidt-notes = { git = "https://github.com/oxidt/oxidt-notes", tag = "v0.3.0" }
 oxidt-ui = { git = "https://github.com/oxidt/oxidt-ui", tag = "v0.3.1" }
+serde_json = "1"
 ```
 
 ```sh
+topcoat ui init # once per app
 topcoat ui add db_toolbar db_grid db_board db_list db_script --registry oxidt-notes
 ```
 
