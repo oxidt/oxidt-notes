@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask the work log · Oxidt Notes</title>
+<style>
+/* GENUI CSS */
+/* REPORT CSS */
+main { display: block; max-width: 56rem }
+header { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: .75rem }
+header span, summary, #status, footer { font-size: .875rem; color: #4a606b }
+form, #snapshot { margin: 1.5rem 0 }
+fieldset { border: none; padding: 0; margin: 0; min-width: 0 }
+label { display: block; margin-bottom: .5rem; font-size: .875rem; font-weight: 600 }
+.prompt { display: flex; align-items: center; gap: .5rem; background: white; padding: .75rem; border: 1px solid #b2c4cb; border-radius: .875rem }
+.prompt:focus-within { outline: 2px solid var(--color-primary) }
+textarea { min-width: 0; flex: 1; border: 0; font: inherit; line-height: 1.5; color: inherit; resize: none; outline: none; field-sizing: content; max-height: 10rem }
+form button { font: 500 .875rem system-ui; cursor: pointer; border: 1px solid var(--color-base-300); color: inherit; background: white; padding: .5rem .85rem; border-radius: .5rem }
+form button:hover { border-color: var(--color-primary) }
+.prompt button { background: var(--color-primary); color: white; min-height: 2.6rem; padding-inline: 1.2rem }
+form button:disabled { cursor: wait; opacity: .7 }
+.examples { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem }
+#status:empty { display: none }
+#status:not(:empty) + section { opacity: .55 }
+#report > [data-genui=layout] { display: flex; gap: 1rem }
+#report > .flex-col { flex-direction: column }
+#report > .flex-wrap { flex-wrap: wrap }
+#report > .flex-wrap > * { flex: 1 1 19rem }
+@media (min-width: 46rem) {
+  #report > .flex-wrap > [data-genui=figures]:not(:only-child) { flex: 1 1 14rem }
+  #report > .flex-wrap > [data-genui=figures]:not(:only-child) dl { flex-direction: column; margin-top: 2rem }
+  #report > .flex-wrap > [data-genui=figures]:not(:only-child) dd { font-size: 1.875rem }
+}
+#report [data-genui=figures] dl { gap: 1.25rem }
+#report [data-genui=figures] dd { overflow-wrap: anywhere }
+details { margin-top: 1rem; border-top: 1px solid var(--color-base-300); padding-top: 1rem }
+summary { cursor: pointer }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65 }
+footer { margin-top: 1.5rem }
+@media (max-width: 34rem) {
+  .prompt { flex-direction: column; align-items: stretch }
+  textarea { min-height: 4.5rem }
+  .examples button { min-height: 2.5rem }
+}
+</style>
+<main>
+  <header>
+    <div><small>Oxidt Notes / GenUI</small><h1>Ask the work log</h1></div>
+    <span>Launch week · Sample data</span>
+  </header>
+  <form hidden>
+    <fieldset>
+      <label for="question">Ask about tasks, teams or hours</label>
+      <div class="prompt">
+        <textarea id="question" rows="2" required maxlength="400">{{question}}</textarea>
+        <button type="submit">Generate</button>
+      </div>
+      <div class="examples">
+        <button type="button" value="Compare hours by team with a bar chart">Hours by team</button>
+        <button type="button" value="Show total hours and a line chart for the week">Weekly trend</button>
+        <button type="button" value="Show only a table of tasks">Task list</button>
+      </div>
+    </fieldset>
+  </form>
+  <p id="snapshot">{{question}}</p>
+  <p id="status" role="status"></p>
+  <section id="report" aria-label="Generated dashboard"></section>
+  <details><summary>Show generated layout</summary><pre></pre></details>
+  <footer>Qwen 2.5 Coder 1.5B chooses the layout locally. Notes calculates the values.</footer>
+</main>
+<script type="module">
+/* GENUI JS */
+const form = document.querySelector("form");
+const field = document.querySelector("#question");
+const report = document.querySelector("#report");
+const status = document.querySelector("#status");
+function display(result) {
+  report.innerHTML = result.html;
+  document.querySelector("pre").textContent = result.layout;
+  enhance(report);
+}
+display(/* INITIAL */);
+if (location.protocol === "file:") {
+  document.querySelector("footer").append(" Run just ask to try another prompt.");
+} else {
+  form.hidden = false;
+  document.querySelector("#snapshot").hidden = true;
+}
+for (const button of form.querySelectorAll(".examples button")) {
+  button.onclick = () => {
+    field.value = button.value;
+    form.requestSubmit();
+  };
+}
+field.onkeydown = event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+};
+form.onsubmit = async event => {
+  event.preventDefault();
+  const fields = form.querySelector("fieldset");
+  fields.disabled = true;
+  status.textContent = "Generating locally…";
+  try {
+    const response = await fetch("/ask", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(field.value)
+    });
+    if (!response.ok) {
+      status.textContent = await response.text();
+      return;
+    }
+    display(await response.json());
+    status.textContent = "";
+  } catch {
+    status.textContent = "Could not reach the local demo. Start it with just ask.";
+  } finally {
+    fields.disabled = false;
+    field.focus();
+  }
+};
+</script></html>

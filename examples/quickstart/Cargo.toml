@@ -1,0 +1,19 @@
+[package]
+name = "oxidt-notes-quickstart"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Keep the example dependencies out of the main workspace.
+[workspace]
+
+[features]
+ask = ["dep:axum", "tokio/process"]
+
+[dependencies]
+axum = { version = "0.8", optional = true }
+oxidt-genui = { git = "https://github.com/oxidt/genui", tag = "v0.6.1", features = ["topcoat"] }
+oxidt-notes-core = { path = "../../crates/core" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros"] }
+topcoat = { version = "=0.12.1", default-features = false, features = ["view"] }

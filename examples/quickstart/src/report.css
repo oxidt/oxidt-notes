@@ -1,0 +1,35 @@
+body {
+  --color-base-100: #fff;
+  --color-base-content: #182b36;
+  --color-base-300: #d7e0e3;
+  --color-primary: #006d68;
+  background: #f4f7f7;
+  color: var(--color-base-content);
+  font: 1rem system-ui, sans-serif;
+  margin: 0;
+}
+main {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  max-width: 62rem;
+  margin: auto;
+  padding: clamp(1rem, 5vw, 4rem) 1rem;
+}
+header { align-self: center }
+small { font: 600 .75rem ui-monospace, monospace; color: var(--color-primary) }
+h1 { margin: .25rem 0 0; font-size: clamp(2.4rem, 5vw, 3.5rem); letter-spacing: -.05em }
+figure[data-genui] { max-width: none; padding: 1.25rem }
+[data-genui=figures] dl { justify-content: space-between }
+[data-genui=figures] dd, [data-genui=line] svg { color: var(--color-primary) }
+[data-genui=bar] .rounded-r { background: #16847b }
+[data-genui=bar] ul li { min-height: 2rem; grid-template-columns: minmax(0, 6rem) 1fr auto }
+[data-genui=table] { grid-column: 1 / -1 }
+th:last-child, td:last-child { text-align: right }
+@media (max-width: 46rem) {
+  main { grid-template-columns: minmax(0, 1fr) }
+  figure[data-genui] { padding: .875rem }
+  .gu-tools :is(input, button) { font-size: 1rem; min-height: 2.5rem }
+  th, td { padding: .6rem .25rem }
+  table { font-size: .75rem }
+}
